@@ -1,0 +1,83 @@
+@import "tailwindcss";
+
+/* Theme: light by default, dark when the OS prefers it (unless forced light), or when forced dark.
+   Accent presets set --accent-l / --accent-d; each theme picks the one with suitable contrast. */
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-side: #f7f6f3;
+  --bg-hover: #ecebe8;
+  --fg: #37352f;
+  --fg-dim: #77746c;
+  --border: #e6e4df;
+  --accent-l: #2383e2;
+  --accent-d: #529cca;
+  --accent: var(--accent-l);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #191919;
+    --bg-side: #202020;
+    --bg-hover: #2d2d2d;
+    --fg: #e6e4df;
+    --fg-dim: #9a988f;
+    --border: #2f2f2f;
+    --accent: var(--accent-d);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #191919;
+  --bg-side: #202020;
+  --bg-hover: #2d2d2d;
+  --fg: #e6e4df;
+  --fg-dim: #9a988f;
+  --border: #2f2f2f;
+  --accent: var(--accent-d);
+}
+
+:root[data-accent="violet"] { --accent-l: #7c5cdb; --accent-d: #a48cf0; }
+:root[data-accent="green"] { --accent-l: #2a9d6f; --accent-d: #4cc790; }
+:root[data-accent="orange"] { --accent-l: #d9730d; --accent-d: #f0a050; }
+:root[data-accent="rose"] { --accent-l: #d6336c; --accent-d: #f06595; }
+
+/* quieter scrollbars that follow the theme */
+* { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+html, body, #root { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+/* Editor typography */
+.editor .ProseMirror { outline: none; min-height: 60vh; line-height: 1.65; font-size: 16px; }
+.editor .ProseMirror > * + * { margin-top: 0.6em; }
+.editor h1 { font-size: 2em; font-weight: 700; margin-top: 1.2em; }
+.editor h2 { font-size: 1.5em; font-weight: 600; margin-top: 1em; }
+.editor h3 { font-size: 1.2em; font-weight: 600; margin-top: 0.8em; }
+.editor ul { list-style: disc; padding-left: 1.5em; }
+.editor ol { list-style: decimal; padding-left: 1.5em; }
+.editor ul[data-type="taskList"] { list-style: none; padding-left: 0.2em; }
+.editor ul[data-type="taskList"] li { display: flex; gap: 0.5em; align-items: flex-start; }
+.editor blockquote { border-left: 3px solid var(--fg); padding-left: 1em; color: var(--fg-dim); }
+.editor code { background: var(--bg-hover); padding: 0.1em 0.35em; border-radius: 4px; font-size: 0.9em; }
+.editor pre { background: var(--bg-side); border: 1px solid var(--border); padding: 0.8em 1em; border-radius: 6px; overflow-x: auto; }
+.editor pre code { background: none; padding: 0; }
+.editor hr { border: none; border-top: 1px solid var(--border); margin: 1.2em 0; }
+.editor a { color: var(--accent); text-decoration: underline; }
+.editor table { border-collapse: collapse; width: 100%; }
+.editor th, .editor td { border: 1px solid var(--border); padding: 0.4em 0.6em; text-align: left; }
+.editor p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder); color: var(--fg-dim); float: left; height: 0; pointer-events: none;
+}
+
+.editor .wikilink { color: var(--accent); background: var(--bg-hover); border-radius: 4px; padding: 0 0.3em; cursor: pointer; }
+.editor .wikilink::before { content: "[["; opacity: 0.4; }
+.editor .wikilink::after { content: "]]"; opacity: 0.4; }
+.editor .wikilink.ProseMirror-selectednode { outline: 2px solid var(--accent); }

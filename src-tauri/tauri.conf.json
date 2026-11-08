@@ -1,0 +1,46 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "paperRock",
+  "version": "0.1.0",
+  "identifier": "com.paperrock.app",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "node scripts/prepare-mcp.mjs --stub && npm run dev",
+    "beforeBuildCommand": "node scripts/prepare-mcp.mjs --stub && npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "paperRock",
+        "width": 800,
+        "height": 600,
+        "center": true,
+        "maximized": true,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "externalBin": ["binaries/paperrock-mcp"],
+    "shortDescription": "Local markdown workspace",
+    "longDescription": "paperRock: a local, Notion-like markdown workspace with typed collections, AI summaries, wiki links and an MCP server for agents.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "android": {
+      "debugApplicationIdSuffix": ".debug"
+    }
+  }
+}
+
