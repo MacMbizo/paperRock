@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { healthIssueCount, healthSections } from "../lib/memory";
 
@@ -11,10 +12,10 @@ export function HealthView({ saved, renderCard }: { saved: ipc.Memory[]; renderC
 
   useEffect(() => {
     // recheck whenever the memories change (after a confirm, edit or forget)
-    ipc.memoryHealth().then(setHealth).catch((e) => setErr(String(e)));
+    ipc.memoryHealth().then(setHealth).catch((e) => setErr(friendlyError(e)));
   }, [saved]);
 
-  if (err) return <div className="p-2 rounded text-sm bg-red-500/15 text-[var(--danger)]">{err}</div>;
+  if (err) return <div className="p-2 rounded text-sm error-box">{err}</div>;
   if (!health) return <p className="text-sm" style={dim}>Checking…</p>;
   const sections = healthSections(health);
 

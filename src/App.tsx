@@ -53,7 +53,7 @@ export default function App() {
       <TabBar />
       <div className="flex-1 flex min-h-0">
       <main className="flex-1 overflow-y-auto min-w-0">
-        {error && <div className="m-4 p-2 rounded text-sm bg-red-500/15 text-[var(--danger)]">{error}</div>}
+        {error && <div className="m-4 p-2 rounded text-sm error-box">{error}</div>}
         {notice && <div className="m-4 p-2 rounded text-sm" style={{ background: "var(--bg-hover)" }}>{notice}</div>}
         {!workspace ? (
           <div className="h-full flex flex-col items-center justify-center gap-3">

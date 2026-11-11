@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { joinFrontmatter, splitFrontmatter } from "../lib/frontmatter";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { useStore } from "../store";
+import { IconButton } from "./icons";
 
 const dim = { color: "var(--fg-dim)" } as const;
 
@@ -32,7 +34,7 @@ export function SplitPane({ path }: { path: string }) {
     try {
       await ipc.writeNote(path, joinFrontmatter(data.current, body.current));
     } catch (e) {
-      setErr(String(e));
+      setErr(friendlyError(e));
     }
   }, [path]);
 
@@ -51,7 +53,7 @@ export function SplitPane({ path }: { path: string }) {
         setErr(null);
         setLoadKey((k) => k + 1);
       })
-      .catch((e) => live && setErr(String(e)));
+      .catch((e) => live && setErr(friendlyError(e)));
     return () => {
       live = false;
       void flush();
@@ -75,10 +77,10 @@ export function SplitPane({ path }: { path: string }) {
         >
           open in main
         </button>
-        <button className="px-1" title="Close split view" aria-label="Close split view" onClick={() => closeSplit()}>×</button>
+        <IconButton icon="x" size={14} className="!p-1" label="Close split view" onClick={() => closeSplit()} />
       </div>
       <div className="flex-1 overflow-y-auto px-8 py-6">
-        {err && <div className="mb-3 p-2 rounded text-sm bg-red-500/15 text-[var(--danger)]">{err}</div>}
+        {err && <div className="mb-3 p-2 rounded text-sm error-box">{err}</div>}
         {blocked ? (
           <p className="text-sm" style={dim}>This note is open in the main pane. Pick a different tab there to edit it here.</p>
         ) : (

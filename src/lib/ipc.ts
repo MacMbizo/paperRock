@@ -178,6 +178,8 @@ export const memoryList = () => invoke<MemoryListing>("memory_list");
 export const memoryDigest = () => invoke<MemoryDigest | null>("memory_digest");
 export const memoryApprove = (slug: string) => invoke<void>("memory_approve", { slug });
 export const memoryReject = (slug: string) => invoke<void>("memory_reject", { slug });
+export const memoryUnapprove = (slug: string) => invoke<void>("memory_unapprove", { slug });
+export const memoryUnreject = (slug: string) => invoke<void>("memory_unreject", { slug });
 export const memoryEdit = (edit: MemoryEdit) => invoke<void>("memory_edit", { edit });
 export const memoryConfirm = (slug: string) => invoke<void>("memory_confirm", { slug });
 export const memoryForget = (slug: string) => invoke<void>("memory_forget", { slug });

@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { pickFolder } from "../lib/ipc";
 import { projectScope } from "../lib/memory";
@@ -28,7 +29,7 @@ export function ProjectsView({ saved, renderCard, onChanged }: {
 
   useEffect(() => {
     // refresh the project list whenever the memories behind it change
-    ipc.memoryProjects().then(setProjects).catch((e) => setMsg(String(e)));
+    ipc.memoryProjects().then(setProjects).catch((e) => setMsg(friendlyError(e)));
   }, [saved]);
 
   const newProject = async () => {
@@ -64,7 +65,7 @@ export function ProjectsView({ saved, renderCard, onChanged }: {
       setPreview(await ipc.memoryProjectPreview(current));
       setMsg("");
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     }
   };
 
@@ -76,7 +77,7 @@ export function ProjectsView({ saved, renderCard, onChanged }: {
       setMsg(`Wrote the paperRock block to ${path}. Anything else in that file was left alone.`);
       setPreview(null);
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     }
   };
 

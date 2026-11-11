@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { joinFrontmatter, splitFrontmatter } from "../lib/frontmatter";
 import { ALL, applyProposal, categoryNames, changes, type Pick } from "../lib/ai";
@@ -38,7 +39,7 @@ export function BatchOrganise({ dir }: { dir: string }) {
           }),
         ),
       )
-      .catch((e) => setMsg(String(e)));
+      .catch((e) => setMsg(friendlyError(e)));
   }, [dir]);
 
   const run = async () => {
@@ -82,7 +83,7 @@ export function BatchOrganise({ dir }: { dir: string }) {
         }),
       );
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     }
   };
 

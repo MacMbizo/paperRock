@@ -390,6 +390,9 @@ pub struct Cli {
     /// run as a Claude Code SessionStart hook: read the hook JSON from stdin, derive the project from its `cwd`,
     /// print the briefing, and never fail loudly (a broken hook must not get in the way of starting a session)
     pub hook: bool,
+    /// a review action run by a person (e.g. from a Claude Code mod's buttons), never an MCP tool:
+    /// "inbox" | "approve" | "reject" | "undo-approve" | "undo-reject" | "mark-reviewed", with the memory id if any
+    pub review: Option<(String, Option<String>)>,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Cli, String> {
@@ -404,6 +407,9 @@ pub fn parse_args(args: &[String]) -> Result<Cli, String> {
                 cli.hook = true;
                 cli.briefing = true;
             }
+            "--inbox" => cli.review = Some(("inbox".into(), None)),
+            "--mark-reviewed" => cli.review = Some(("mark-reviewed".into(), None)),
+            f @ ("--approve" | "--reject" | "--undo-approve" | "--undo-reject") => cli.review = Some((f[2..].to_string(), Some(value(f)?))),
             "--vault" => cli.vault = Some(value("--vault")?),
             "--project" => cli.project = Some(value("--project")?),
             "--trust" => match value("--trust")?.as_str() {
@@ -419,6 +425,28 @@ pub fn parse_args(args: &[String]) -> Result<Cli, String> {
     Ok(cli)
 }
 
+/// Run one review action and describe the result as JSON (for the Claude Code mod). The inbox listing
+/// holds the pending proposals, what changed since the last review and the reminder state.
+pub fn review_action(vault: &Path, action: &str, id: Option<&str>) -> (Value, i32) {
+    let done = |r: Result<(), String>| match r {
+        Ok(()) => (json!({ "ok": true }), 0),
+        Err(e) => (json!({ "ok": false, "error": e }), 1),
+    };
+    let id = id.unwrap_or_default();
+    match action {
+        "inbox" => {
+            let l = memory::list_all(vault);
+            (json!({ "ok": true, "inbox": l.inbox, "digest": memory::digest(vault) }), 0)
+        }
+        "approve" => done(memory::approve(vault, id)),
+        "reject" => done(memory::reject(vault, id)),
+        "undo-approve" => done(memory::unapprove(vault, id)),
+        "undo-reject" => done(memory::unreject(vault, id)),
+        "mark-reviewed" => done(memory::mark_reviewed(vault)),
+        other => (json!({ "ok": false, "error": format!("unknown action {other}") }), 2),
+    }
+}
+
 /// The project name for a hook invocation: the folder name of the session's working directory.
 pub fn project_from_hook_input(input: &str) -> Option<String> {
     let v: Value = serde_json::from_str(input.trim()).ok()?;
@@ -427,7 +455,8 @@ pub fn project_from_hook_input(input: &str) -> Option<String> {
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
-    const USAGE: &str = "usage: paperrock-mcp [<workspace-folder>] [--vault <memory-folder>] [--allow-write] [--trust local|cloud]\n       paperrock-mcp --vault <memory-folder> --briefing [--project <name>] [--trust local|cloud]";
+    const USAGE: &str = "usage: paperrock-mcp [<workspace-folder>] [--vault <memory-folder>] [--allow-write] [--trust local|cloud]\n       paperrock-mcp --vault <memory-folder> --briefing [--project <name>] [--trust local|cloud]
+       paperrock-mcp --vault <memory-folder> --inbox | --approve <id> | --reject <id> | --undo-approve <id> | --undo-reject <id> | --mark-reviewed";
     let cli = match parse_args(args) {
         Ok(c) => c,
         Err(e) => {
@@ -459,6 +488,16 @@ pub fn run_cli(args: &[String]) -> i32 {
         });
         print!("{}", memory::briefing(v, cli.local, project.as_deref(), 6000));
         return 0;
+    }
+    if let Some((action, id)) = &cli.review {
+        let Some(v) = &vault else {
+            eprintln!("review actions need --vault
+{USAGE}");
+            return 2;
+        };
+        let (out, code) = review_action(v, action, id.as_deref());
+        println!("{out}");
+        return code;
     }
     if cli.briefing {
         let Some(v) = &vault else {
@@ -769,5 +808,32 @@ mod tests {
         let h = a(&["--vault", "C:/mem", "--hook"]).unwrap();
         assert!(h.hook && h.briefing);
         assert!(a(&["one", "two"]).is_err());
+    }
+
+    #[test]
+    fn review_actions_run_from_the_command_line() {
+        let cli = parse_args(&["--vault".into(), "v".into(), "--approve".into(), "a-b".into()]).unwrap();
+        assert_eq!(cli.review, Some(("approve".into(), Some("a-b".into()))));
+        assert!(parse_args(&["--reject".into()]).is_err());
+        assert_eq!(parse_args(&["--inbox".into()]).unwrap().review, Some(("inbox".into(), None)));
+
+        let v = std::env::temp_dir().join(format!("paperrock-review-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&v);
+        memory::init_vault(&v).unwrap();
+        memory::set_mode(&v, "review").unwrap();
+        let req = memory::Req { name: "Likes tea".into(), description: "Tea over coffee".into(), body: "Tea.".into(), mtype: "preference".into(), origin: "test".into(), ..Default::default() };
+        memory::remember(&v, req).unwrap();
+        let (out, code) = review_action(&v, "inbox", None);
+        assert_eq!(code, 0);
+        assert_eq!(out["inbox"][0]["proposal"]["slug"], "likes-tea");
+        assert_eq!(out["digest"]["inbox"], 1);
+        assert_eq!(review_action(&v, "approve", Some("likes-tea")).1, 0);
+        assert_eq!(review_action(&v, "undo-approve", Some("likes-tea")).1, 0);
+        assert_eq!(review_action(&v, "reject", Some("likes-tea")).1, 0);
+        let (err, code) = review_action(&v, "reject", Some("likes-tea"));
+        assert_eq!((code, err["ok"].clone()), (1, json!(false)));
+        assert_eq!(review_action(&v, "undo-reject", Some("likes-tea")).1, 0);
+        assert_eq!(review_action(&v, "explode", None).1, 2);
+        let _ = fs::remove_dir_all(&v);
     }
 }

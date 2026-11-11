@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { askConfirm } from "../lib/dialogs";
 import { needsSetup } from "../lib/memory";
@@ -20,7 +21,7 @@ export function ClaudeSetup({ status, includeLocal, onChanged }: {
       setPreview(await ipc.claudeSetupPreview(includeLocal));
       setMsg("");
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     }
   };
 
@@ -31,7 +32,7 @@ export function ClaudeSetup({ status, includeLocal, onChanged }: {
       setMsg("Done. Start a new Claude Code session to see it work.");
       onChanged();
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     }
   };
 
@@ -42,7 +43,7 @@ export function ClaudeSetup({ status, includeLocal, onChanged }: {
       setMsg("Removed.");
       onChanged();
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     }
   };
 

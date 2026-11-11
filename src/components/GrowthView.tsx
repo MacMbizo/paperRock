@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { analysisDate, analysisMessage, growthGroups } from "../lib/memory";
 
@@ -18,7 +19,7 @@ export function GrowthView({ saved, inbox, renderCard, onChanged }: {
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
 
-  const loadInfo = () => ipc.memoryGrowthInfo().then(setInfo).catch((e) => setErr(String(e)));
+  const loadInfo = () => ipc.memoryGrowthInfo().then(setInfo).catch((e) => setErr(friendlyError(e)));
 
   useEffect(() => {
     // initial fetch from the backend
@@ -41,7 +42,7 @@ export function GrowthView({ saved, inbox, renderCard, onChanged }: {
       onChanged();
       void loadInfo();
     } catch (e) {
-      setErr(String(e));
+      setErr(friendlyError(e));
     } finally {
       setBusy(false);
     }
@@ -89,7 +90,7 @@ export function GrowthView({ saved, inbox, renderCard, onChanged }: {
           {busy && <span className="text-xs" style={dim}>This can take a minute on a local model.</span>}
           {!busy && inbox > 0 && <span className="text-xs" style={dim}>{inbox} proposal{inbox === 1 ? "" : "s"} in your Inbox</span>}
         </div>
-        {err && <div className="mt-2 p-2 rounded text-xs bg-red-500/15 text-[var(--danger)]">{err}</div>}
+        {err && <div className="mt-2 p-2 rounded text-xs error-box">{err}</div>}
         {msg && <p className="text-xs mt-2">{msg}</p>}
       </div>
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { changed, lineDiff, type DiffLine } from "../lib/diff";
 import { askConfirm, askText } from "../lib/dialogs";
@@ -25,7 +26,7 @@ export function HistoryPanel({ path, onClose }: { path: string; onClose: () => v
       setStatus(st);
       setCommits(st.is_repo ? await ipc.gitLog(path) : []);
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     }
   }, [path]);
 
@@ -39,7 +40,7 @@ export function HistoryPanel({ path, onClose }: { path: string; onClose: () => v
     try {
       await fn();
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     } finally {
       setBusy(false);
     }

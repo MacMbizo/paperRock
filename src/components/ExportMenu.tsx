@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { friendlyError } from "../lib/errors";
 import { save } from "@tauri-apps/plugin-dialog";
 import * as ipc from "../lib/ipc";
 import { markdownToDocx, noteToHtmlDocument } from "../lib/export";
@@ -43,7 +44,7 @@ export function ExportMenu({ path }: { path: string }) {
       await ipc.exportWrite(target, bytes);
       setMsg(`Saved ${target}`);
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     }
   };
 

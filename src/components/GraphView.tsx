@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { buildGraph, layout, type Graph } from "../lib/links";
 import { useStore } from "../store";
@@ -17,7 +18,7 @@ export function GraphView() {
     ipc
       .linkIndex()
       .then((idx) => setGraph(buildGraph(idx)))
-      .catch((e) => setErr(String(e)));
+      .catch((e) => setErr(friendlyError(e)));
   }, []);
 
   const pos = useMemo(() => (graph ? layout(graph.nodes, graph.edges, W, H) : new Map()), [graph]);
@@ -30,7 +31,7 @@ export function GraphView() {
     return d;
   }, [graph]);
 
-  if (err) return <div className="m-6 p-2 rounded text-sm bg-red-500/15 text-[var(--danger)]">{err}</div>;
+  if (err) return <div className="m-6 p-2 rounded text-sm error-box">{err}</div>;
   if (!graph) return <div className="p-6" style={dim}>Loading…</div>;
 
   const near = (p: string) => hover === p || graph.edges.some((e) => (e.from === hover && e.to === p) || (e.to === hover && e.from === p));

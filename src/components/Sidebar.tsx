@@ -1,5 +1,5 @@
 import { attentionCount } from "../lib/memory";
-import { IconButton } from "./icons";
+import { Icon, IconButton } from "./icons";
 import { useState } from "react";
 import { useStore } from "../store";
 import type { TreeNode } from "../lib/ipc";
@@ -18,49 +18,62 @@ function Node({ node, depth }: { node: TreeNode; depth: number }) {
   const collection = useStore((s) => s.collection);
   const active = current === node.path;
 
+  const label = node.is_dir ? node.name : node.name.replace(/\.md$/, "");
+
   return (
     <div>
       <div
-        className="group flex items-center gap-1 rounded px-2 py-1 cursor-pointer text-sm"
-        style={{ paddingLeft: 8 + depth * 14, background: active || collection === node.path ? "var(--bg-hover)" : undefined }}
-        onClick={() => {
-          if (!node.is_dir) return openNote(node.path);
-          setOpen(!open);
-          if (node.has_schema) openCollection(node.path);
-        }}
+        className="group flex items-center rounded text-sm hover:bg-[var(--bg-hover)]"
+        style={{ background: active || collection === node.path ? "var(--bg-hover)" : undefined }}
       >
-        <span className="w-4 text-center" style={{ color: "var(--fg-dim)" }}>
-          {node.is_dir ? (open ? "▾" : "▸") : "·"}
-        </span>
-        <span className="flex-1 truncate">{node.has_schema ? "▦ " : ""}{node.is_dir ? node.name : node.name.replace(/\.md$/, "")}</span>
+        <button
+          type="button"
+          className="flex-1 min-w-0 flex items-center gap-1 px-2 py-1 text-left rounded"
+          style={{ paddingLeft: 8 + depth * 14 }}
+          aria-expanded={node.is_dir ? open : undefined}
+          aria-current={active ? "page" : undefined}
+          onClick={() => {
+            if (!node.is_dir) return openNote(node.path);
+            setOpen(!open);
+            if (node.has_schema) openCollection(node.path);
+          }}
+        >
+          <span className="w-4 flex justify-center shrink-0" style={{ color: "var(--fg-dim)" }}>
+            <Icon name={node.is_dir ? (open ? "chevronDown" : "chevronRight") : "dot"} size={14} />
+          </span>
+          {node.has_schema && <span className="shrink-0" style={{ color: "var(--fg-dim)" }} title="Collection"><Icon name="table" size={13} /></span>}
+          <span className="truncate">{label}</span>
+        </button>
         {node.is_dir && (
-          <button
-            className="opacity-0 group-hover:opacity-100 px-1"
-            title="AI: organise notes in this folder"
+          <IconButton
+            icon="wand"
+            size={14}
+            className="row-actions !p-1"
+            label={`AI: organise notes in ${node.name}`}
             onClick={(e) => {
               e.stopPropagation();
               openBatch(node.path);
             }}
-          >
-            ✨
-          </button>
+          />
         )}
         {node.is_dir && (
-          <button
-            className="opacity-0 group-hover:opacity-100 px-1"
-            title="New note in folder"
+          <IconButton
+            icon="plus"
+            size={14}
+            className="row-actions !p-1"
+            label={`New note in ${node.name}`}
             onClick={async (e) => {
               e.stopPropagation();
               const n = await askText({ title: "New note", message: `In ${node.name}`, placeholder: "Note name" });
               if (n) newNote(node.path, n);
             }}
-          >
-            +
-          </button>
+          />
         )}
-        <button
-          className="opacity-0 group-hover:opacity-100 px-1"
-          title="Delete"
+        <IconButton
+          icon="trash"
+          size={14}
+          className="row-actions !p-1 mr-1"
+          label={`Delete ${label}`}
           onClick={async (e) => {
             e.stopPropagation();
             const ok = await askConfirm({
@@ -71,9 +84,7 @@ function Node({ node, depth }: { node: TreeNode; depth: number }) {
             });
             if (ok) remove(node.path);
           }}
-        >
-          ×
-        </button>
+        />
       </div>
       {node.is_dir && open && node.children.map((c) => <Node key={c.path} node={c} depth={depth + 1} />)}
     </div>
@@ -126,10 +137,10 @@ export function Sidebar() {
           ))}
         </div>
       )}
-      <div className="px-2 pb-1 text-xs" style={{ color: "var(--fg-dim)" }}>Ctrl+K to search</div>
-      <div className="flex-1 overflow-y-auto px-1 pb-3">
+      <div className="px-2 pb-1 text-xs" style={{ color: "var(--fg-dim)" }}>Ctrl+K to search · Ctrl+W closes a tab</div>
+      <nav aria-label="Notes" className="flex-1 overflow-y-auto px-1 pb-3">
         {tree.map((n) => <Node key={n.path} node={n} depth={0} />)}
-      </div>
+      </nav>
     </aside>
   );
 }

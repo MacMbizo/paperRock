@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { joinFrontmatter, splitFrontmatter } from "../lib/frontmatter";
 import { coerce, display, problems, parseSchema, stringifySchema, type Field, type Schema } from "../lib/schema";
@@ -44,7 +45,7 @@ export function Collection({ dir }: { dir: string }) {
         }),
       );
     } catch (e) {
-      setErr(String(e));
+      setErr(friendlyError(e));
     }
   }, [dir]);
 
@@ -59,14 +60,14 @@ export function Collection({ dir }: { dir: string }) {
       await ipc.writeNote(row.path, joinFrontmatter(data, row.body));
       setRows((rs) => rs.map((r) => (r.path === row.path ? { ...r, data } : r)));
     } catch (e) {
-      setErr(String(e));
+      setErr(friendlyError(e));
     }
   };
 
   const saveView = async (v: "table" | "board") => {
     setView(v);
     if (schema) {
-      await ipc.writeNote(`${dir}/_schema.yaml`, stringifySchema({ ...schema, view: v })).catch((e) => setErr(String(e)));
+      await ipc.writeNote(`${dir}/_schema.yaml`, stringifySchema({ ...schema, view: v })).catch((e) => setErr(friendlyError(e)));
     }
   };
 
@@ -85,7 +86,7 @@ export function Collection({ dir }: { dir: string }) {
     return out;
   }, [rows, filter, sort]);
 
-  if (err) return <div className="m-6 p-2 rounded text-sm bg-red-500/15 text-[var(--danger)]">{err}</div>;
+  if (err) return <div className="m-6 p-2 rounded text-sm error-box">{err}</div>;
   if (!schema) return <div className="p-6" style={dim}>Loading…</div>;
 
   const groupField = schema.fields.find((f) => f.key === schema.groupBy && f.type === "select");
@@ -156,7 +157,7 @@ export function Collection({ dir }: { dir: string }) {
               style={{ background: "var(--accent)" }}
               onClick={async () => {
                 if (!parseSchema(editing)) return setErr("Schema not saved: it needs a `fields` list.");
-                await ipc.writeNote(`${dir}/_schema.yaml`, editing).catch((e) => setErr(String(e)));
+                await ipc.writeNote(`${dir}/_schema.yaml`, editing).catch((e) => setErr(friendlyError(e)));
                 setEditing(null);
                 load();
               }}

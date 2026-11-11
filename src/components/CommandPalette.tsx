@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { friendlyError } from "../lib/errors";
 import { Command } from "cmdk";
 import { searchNotes, semanticSearch, type SearchHit } from "../lib/ipc";
 import { scorePct } from "../lib/semantic";
@@ -40,7 +41,7 @@ export function CommandPalette() {
           .catch((e) => {
             if (cancelled) return;
             setHits([]);
-            setErr(String(e));
+            setErr(friendlyError(e));
           });
       },
       mode === "text" ? 120 : 450,

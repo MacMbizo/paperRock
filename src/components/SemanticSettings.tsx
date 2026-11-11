@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { friendlyError } from "../lib/errors";
 import { listen } from "@tauri-apps/api/event";
 import * as ipc from "../lib/ipc";
 import { EMBED_PROVIDER_LABEL, defaultEmbedModel, sortEmbeddingModels, statusText } from "../lib/semantic";
@@ -54,7 +55,7 @@ export function SemanticSettings({ s, setS }: { s: ipc.AiSettings; setS: (s: ipc
       const r = await ipc.semanticReindex();
       setMsg(`Indexed ${r.embedded} note(s)${r.removed ? `, dropped ${r.removed} deleted` : ""}.`);
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     } finally {
       setBusy(false);
       setProgress(null);

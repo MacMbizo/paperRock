@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { memoryCommands } from "../lib/mcp";
 import { nextStep, setupProgress, type Step } from "../lib/memorySetup";
@@ -18,8 +19,8 @@ const MODES: { id: ipc.MemoryStatus["mode"]; label: string; note: string }[] = [
 
 function Icon({ state }: { state: Step["state"] }) {
   const common = "inline-flex items-center justify-center w-5 h-5 rounded-full text-xs shrink-0";
-  if (state === "done") return <span className={common} style={{ background: "var(--accent)", color: "white" }}>✓</span>;
-  if (state === "attention") return <span className={common} style={{ background: "var(--warn)", color: "white" }}>!</span>;
+  if (state === "done") return <span className={common} style={{ background: "var(--accent)", color: "var(--on-accent)" }} aria-label="Done">✓</span>;
+  if (state === "attention") return <span className={common} style={{ background: "var(--warn)", color: "var(--on-warn)" }} aria-label="Needs attention">!</span>;
   if (state === "blocked") return <span className={common} style={{ border: "1px solid var(--border)", color: "var(--fg-dim)" }}>–</span>;
   return <span className={common} style={{ border: "2px solid var(--accent)" }} />;
 }
@@ -65,7 +66,7 @@ export function MemorySettings({ setup, onClose }: { setup: MemorySetup; onClose
       await refresh();
       void useStore.getState().refreshMemory();
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     }
   };
 
@@ -74,7 +75,7 @@ export function MemorySettings({ setup, onClose }: { setup: MemorySetup; onClose
       await ipc.memorySetMode(mode);
       await refresh();
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     }
   };
 
@@ -85,7 +86,7 @@ export function MemorySettings({ setup, onClose }: { setup: MemorySetup; onClose
       await refresh();
       void useStore.getState().refreshMemory();
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     }
   };
 
@@ -94,7 +95,7 @@ export function MemorySettings({ setup, onClose }: { setup: MemorySetup; onClose
       setFix(await ipc.claudeMcpFixPreview(local));
       setMsg("");
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     }
   };
 
@@ -106,7 +107,7 @@ export function MemorySettings({ setup, onClose }: { setup: MemorySetup; onClose
       setMsg("Connected. Start a new Claude Code session to use it.");
       await refresh();
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     } finally {
       setFixing(false);
     }

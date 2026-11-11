@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { setupBadge } from "../lib/memorySetup";
 import { useMemorySetup } from "../lib/useMemorySetup";
 import { useStore } from "../store";
@@ -6,6 +6,8 @@ import { Appearance } from "./Appearance";
 import { AiSettings } from "./AiSettings";
 import { McpInfo } from "./McpInfo";
 import { MemorySettings } from "./MemorySettings";
+import { IconButton } from "./icons";
+import { useDialog } from "../lib/useDialog";
 
 const SECTIONS = [
   { id: "appearance", label: "Appearance", hint: "Theme and accent" },
@@ -45,11 +47,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     }
   };
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const dialog = useDialog<HTMLDivElement>(onClose);
 
   const memoryBadge = setup.info ? setupBadge(setup.steps) : "ok";
   const aiView = section === "search" ? "search" : "ai";
@@ -57,13 +55,16 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   return (
     <div className="fixed inset-0 flex items-center justify-center z-50" style={{ background: "rgba(0,0,0,0.4)" }} onMouseDown={onClose}>
       <div
+        ref={dialog}
         role="dialog"
+        aria-modal="true"
         aria-label="Settings"
-        className="w-[52rem] max-w-[95vw] h-[36rem] max-h-[90vh] flex rounded-lg border overflow-hidden shadow-2xl"
+        tabIndex={-1}
+        className="outline-none w-[52rem] max-w-[95vw] h-[36rem] max-h-[90vh] flex rounded-lg border overflow-hidden shadow-2xl"
         style={{ background: "var(--bg)", borderColor: "var(--border)" }}
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <nav className="w-48 shrink-0 border-r p-2 overflow-y-auto" style={{ background: "var(--bg-side)", borderColor: "var(--border)" }} aria-label="Settings sections">
+        <nav className="w-36 sm:w-48 shrink-0 border-r p-2 overflow-y-auto" style={{ background: "var(--bg-side)", borderColor: "var(--border)" }} aria-label="Settings sections">
           <h2 className="px-2 py-2 font-semibold">Settings</h2>
           {SECTIONS.map((s) => {
             const active = section === s.id;
@@ -84,15 +85,17 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                     title={memoryBadge === "attention" ? "Needs attention" : "Setup not finished"}
                     className="w-2.5 h-2.5 rounded-full shrink-0"
                     style={{ background: memoryBadge === "attention" ? "var(--warn)" : "var(--accent)" }}
-                  />
+                  >
+                    <span className="sr-only">{memoryBadge === "attention" ? "Needs attention" : "Setup not finished"}</span>
+                  </span>
                 )}
               </button>
             );
           })}
         </nav>
 
-        <div className="flex-1 min-w-0 overflow-y-auto p-6 relative">
-          <button className="absolute top-3 right-4 px-2" onClick={onClose} aria-label="Close settings">✕</button>
+        <div className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6 relative">
+          <IconButton icon="x" label="Close settings" className="absolute top-2 right-3" onClick={onClose} />
           {section === "appearance" && <Appearance />}
           {/* kept mounted so unsaved AI/search edits survive switching between those two */}
           <div hidden={section !== "ai" && section !== "search"}>

@@ -135,3 +135,22 @@ describe("health helpers", () => {
     expect(healthIssueCount(h)).toBe(3);
   });
 });
+
+import { joinScope, memoryTitle, projectNames, splitScope } from "./memory";
+
+describe("scope helpers", () => {
+  it("splits and joins scopes", () => {
+    expect(splitScope("global")).toEqual({ kind: "global", name: "" });
+    expect(splitScope("project: paperRock ")).toEqual({ kind: "project", name: "paperRock" });
+    expect(splitScope("domain:typescript")).toEqual({ kind: "domain", name: "typescript" });
+    expect(splitScope("weird")).toEqual({ kind: "global", name: "" });
+    expect(joinScope("global", "x")).toBe("global");
+    expect(joinScope("project", " pr ")).toBe("project:pr");
+  });
+  it("lists project names and picks a readable title", () => {
+    const m = (scope: string) => ({ scope }) as never;
+    expect(projectNames([m("project:b"), m("global"), m("project:a"), m("project:b")])).toEqual(["a", "b"]);
+    expect(memoryTitle({ name: "dark-mode", description: " Prefers dark mode " })).toBe("Prefers dark mode");
+    expect(memoryTitle({ name: "dark-mode", description: "" })).toBe("dark-mode");
+  });
+});

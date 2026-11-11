@@ -529,6 +529,16 @@ fn memory_reject(app: tauri::AppHandle, slug: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn memory_unapprove(app: tauri::AppHandle, slug: String) -> Result<(), String> {
+    memory::unapprove(&vault_of(&app)?, &slug)
+}
+
+#[tauri::command]
+fn memory_unreject(app: tauri::AppHandle, slug: String) -> Result<(), String> {
+    memory::unreject(&vault_of(&app)?, &slug)
+}
+
+#[tauri::command]
 fn memory_edit(app: tauri::AppHandle, edit: memory::Edit) -> Result<(), String> {
     memory::edit(&vault_of(&app)?, edit)
 }
@@ -1028,6 +1038,8 @@ pub fn run() {
             memory_digest,
             memory_approve,
             memory_reject,
+            memory_unapprove,
+            memory_unreject,
             memory_edit,
             memory_confirm,
             memory_forget,

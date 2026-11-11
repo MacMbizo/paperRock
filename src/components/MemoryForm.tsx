@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { TYPES, TYPE_LABELS, blankMemory, defaultShare, newMemoryProblem, parseTags } from "../lib/memory";
 
@@ -24,14 +25,14 @@ export function MemoryForm({ scope = "global", type = "preference", onCreated, o
       await ipc.memoryCreate({ ...f, tags: parseTags(f.tagText) });
       onCreated();
     } catch (e) {
-      setErr(String(e));
+      setErr(friendlyError(e));
     }
   };
 
   return (
     <div className="rounded border p-3 mb-3 text-sm" style={border}>
       <div className="font-medium mb-2">New memory</div>
-      {err && <div className="mb-2 p-2 rounded text-xs bg-red-500/15 text-[var(--danger)]">{err}</div>}
+      {err && <div className="mb-2 p-2 rounded text-xs error-box">{err}</div>}
       <div className="grid grid-cols-2 gap-2">
         <label className="text-xs" style={dim}>Name
           <input className={field} style={border} value={f.name} autoFocus onChange={(e) => set({ name: e.target.value })} />

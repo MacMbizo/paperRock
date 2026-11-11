@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { STATUS_LABEL, planSync, type Kind, type PlanItem, type SyncNote } from "../lib/claudeSync";
 import { lineDiff } from "../lib/diff";
@@ -27,7 +28,7 @@ export function SyncPanel({ kind, notes, onClose }: { kind: Kind; notes: SyncNot
       setPlan(p);
       setTicked(Object.fromEntries(p.map((i) => [i.note.path, i.selected])));
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     }
   };
 
@@ -46,7 +47,7 @@ export function SyncPanel({ kind, notes, onClose }: { kind: Kind; notes: SyncNot
       await load();
       setMsg(`Wrote ${chosen.length} file(s). Restart Claude Code sessions to pick up changes.`);
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     } finally {
       setBusy(false);
     }

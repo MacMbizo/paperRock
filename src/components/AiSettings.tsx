@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { SemanticSettings } from "./SemanticSettings";
 import { OPENAI_PRESETS, PROVIDER_LABEL, activeModel, presetFor, withModel } from "../lib/providers";
@@ -18,7 +19,7 @@ export function AiSettings({ view }: { view: "ai" | "search" }) {
   const [msg, setMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    ipc.getAiSettings().then(setS).catch((e) => setMsg(String(e)));
+    ipc.getAiSettings().then(setS).catch((e) => setMsg(friendlyError(e)));
   }, []);
 
   const provider = s?.provider;
@@ -38,7 +39,7 @@ export function AiSettings({ view }: { view: "ai" | "search" }) {
       setModels(await ipc.listModels(settings));
     } catch (e) {
       setModels([]);
-      setModelsMsg(String(e));
+      setModelsMsg(friendlyError(e));
     } finally {
       setLoading(false);
     }
@@ -64,7 +65,7 @@ export function AiSettings({ view }: { view: "ai" | "search" }) {
       setHasKey(await ipc.hasApiKey(s));
       setMsg("Saved.");
     } catch (e) {
-      setMsg(String(e));
+      setMsg(friendlyError(e));
     }
   };
 

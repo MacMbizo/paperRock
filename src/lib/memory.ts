@@ -53,7 +53,7 @@ export function alwaysNotice(d: MemoryDigest | null): string | null {
   if (!d || d.always.length === 0) return null;
   const names = d.always.slice(0, 3).join(", ");
   const more = d.always.length > 3 ? ` and ${d.always.length - 3} more` : "";
-  return `Memory watch-outs changed: ${names}${more}. Open 🧠 to review.`;
+  return `Memory watch-outs changed: ${names}${more}. Open Agent memory in the sidebar to review.`;
 }
 
 export function shareLabel(share: Memory["share"]): string {
@@ -69,6 +69,23 @@ export function setupSummary(s: { hook: string; claude_md: boolean; error: strin
 
 /** Whether the install button should read "Update" rather than "Set up". */
 export const needsSetup = (s: { hook: string; claude_md: boolean }): boolean => s.hook !== "current" || !s.claude_md;
+
+export type ScopeKind = "global" | "project" | "domain";
+
+/** Split a scope ("global", "project:name", "domain:area") into a kind and a name, for the scope picker. */
+export function splitScope(scope: string): { kind: ScopeKind; name: string } {
+  const m = /^(project|domain):(.*)$/.exec(scope.trim());
+  return m ? { kind: m[1] as ScopeKind, name: m[2].trim() } : { kind: "global", name: "" };
+}
+
+export const joinScope = (kind: ScopeKind, name: string): string => (kind === "global" ? "global" : `${kind}:${name.trim()}`);
+
+/** Distinct project names used in memory scopes, sorted. */
+export const projectNames = (items: Memory[]): string[] =>
+  [...new Set(items.map((m) => splitScope(m.scope)).filter((s) => s.kind === "project" && s.name).map((s) => s.name))].sort();
+
+/** The headline for a memory card: its description, falling back to the name. */
+export const memoryTitle = (m: Pick<Memory, "name" | "description">): string => m.description.trim() || m.name;
 
 export const projectScope = (name: string): string => `project:${name.trim()}`;
 

@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
+import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { PROVIDER_LABEL, activeModel, withModel } from "../lib/providers";
 import { ALL, applyProposal, categoryNames, changes, type Pick } from "../lib/ai";
 import { useStore } from "../store";
+import { Icon } from "./icons";
 
 const LABEL: Record<keyof Pick, string> = { summary: "Summary", tags: "Tags", category: "Category" };
 
@@ -45,7 +47,7 @@ export function AiPanel() {
     try {
       await ipc.saveAiSettings(next);
     } catch (e) {
-      setErr(String(e));
+      setErr(friendlyError(e));
     }
   };
 
@@ -58,7 +60,7 @@ export function AiPanel() {
       setProposal(await ipc.aiPropose(body, tags, categoryNames(tree)));
       setPick(ALL);
     } catch (e) {
-      setErr(String(e));
+      setErr(friendlyError(e));
     } finally {
       setBusy(false);
     }
@@ -68,8 +70,9 @@ export function AiPanel() {
 
   return (
     <div className="mb-4 text-sm">
-      <button className="px-2 py-1 rounded border disabled:opacity-50" style={{ borderColor: "var(--border)" }} disabled={busy} onClick={run}>
-        {busy ? "Thinking…" : "✨ Suggest summary & tags"}
+      <button className="px-2 py-1 rounded border disabled:opacity-50 inline-flex items-center gap-1.5" style={{ borderColor: "var(--border)" }} disabled={busy} onClick={run}>
+        <Icon name="wand" size={14} />
+        {busy ? "Thinking…" : "Suggest summary & tags"}
       </button>
       {settings && (
         <span className="ml-2" style={{ color: "var(--fg-dim)" }}>
@@ -86,7 +89,7 @@ export function AiPanel() {
           )}
         </span>
       )}
-      {err && <div className="mt-2 p-2 rounded bg-red-500/15 text-[var(--danger)]">{err}</div>}
+      {err && <div className="mt-2 p-2 rounded error-box">{err}</div>}
       {proposal && (
         <div className="mt-2 rounded border p-3" style={{ borderColor: "var(--border)", background: "var(--bg-side)" }}>
           {rows.length === 0 ? (

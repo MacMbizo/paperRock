@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useStore } from "../store";
+import { Icon } from "./icons";
 
 /** Frontmatter editor: shows scalar fields and tag lists; other values are kept untouched. */
 export function Properties() {
@@ -37,12 +38,13 @@ export function Properties() {
             />
           )}
           <button
-            className="opacity-0 group-hover:opacity-100 px-1"
+            className="row-actions p-1"
             style={{ color: "var(--fg-dim)" }}
             onClick={() => remove(k)}
             title="Remove property"
+            aria-label={`Remove property ${k}`}
           >
-            ×
+            <Icon name="x" size={13} />
           </button>
         </div>
       ))}

@@ -1,8 +1,9 @@
 import { useStore } from "../store";
+import { Icon } from "./icons";
 
 const stem = (p: string) => p.split("/").pop()!.replace(/\.md$/, "");
 
-/** Open notes as tabs. Click to switch, × or middle-click to close, ⧉ to show a note beside the main one. */
+/** Open notes as tabs. Click to switch, the x or middle-click to close, the split icon to show a note beside the main one. */
 export function TabBar() {
   const tabs = useStore((s) => s.tabs);
   const current = useStore((s) => s.current);
@@ -24,7 +25,15 @@ export function TabBar() {
             title={p}
             className="group flex items-center gap-1 pl-3 pr-1 py-1.5 text-sm cursor-pointer whitespace-nowrap border-r select-none"
             style={{ borderColor: "var(--border)", background: active ? "var(--bg)" : undefined, color: active ? "var(--fg)" : "var(--fg-dim)", boxShadow: active ? "inset 0 -2px 0 var(--accent)" : undefined }}
+            tabIndex={0}
             onClick={() => openNote(p)}
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                openNote(p);
+              }
+            }}
             onAuxClick={(e) => {
               if (e.button === 1) {
                 e.preventDefault();
@@ -34,7 +43,7 @@ export function TabBar() {
           >
             <span className="max-w-[12rem] truncate">{stem(p)}</span>
             <button
-              className="px-1 rounded opacity-0 group-hover:opacity-100"
+              className="p-1 rounded row-actions"
               style={{ opacity: split === p ? 1 : undefined, color: split === p ? "var(--accent)" : undefined }}
               title="Show beside the open note"
               aria-label={`Open ${stem(p)} in split view`}
@@ -43,10 +52,10 @@ export function TabBar() {
                 openSplit(p);
               }}
             >
-              ⧉
+              <Icon name="split" size={13} />
             </button>
             <button
-              className="px-1 rounded opacity-60 hover:opacity-100"
+              className="p-1 rounded opacity-60 hover:opacity-100 focus-visible:opacity-100"
               title="Close tab (Ctrl+W)"
               aria-label={`Close ${stem(p)}`}
               onClick={(e) => {
@@ -54,7 +63,7 @@ export function TabBar() {
                 closeTab(p);
               }}
             >
-              ×
+              <Icon name="x" size={13} />
             </button>
           </div>
         );

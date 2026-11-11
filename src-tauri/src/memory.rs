@@ -838,14 +838,74 @@ fn publish(vault: &Path, mut m: Memory, message: &str) -> Result<(), String> {
 pub fn approve(vault: &Path, slug: &str) -> Result<(), String> {
     let mut m = read_inbox(vault, slug)?;
     m.last_confirmed = today();
+    // keep the version being replaced so an approval can be undone; an older copy must never be restored
+    let replaced = replaced_path(vault, slug)?;
+    let _ = fs::remove_file(&replaced);
     // approving is the user's decision: a proposal still has to respect an existing, stricter share setting
     if let Some(e) = scan(vault).into_iter().find(|e| e.slug == m.slug) {
         if share_rank(&e.share) > share_rank(&m.share) {
-            m.share = e.share;
+            m.share = e.share.clone();
         }
+        fs::create_dir_all(vault.join("_trash")).map_err(|e| e.to_string())?;
+        write_atomic(&replaced, &render(&e))?;
     }
     let _ = fs::remove_file(inbox_path(vault, slug)?);
     publish(vault, m, &format!("memory: approve {slug}"))
+}
+
+fn replaced_path(vault: &Path, slug: &str) -> Result<PathBuf, String> {
+    inbox_path(vault, slug)?; // validates the slug
+    Ok(vault.join("_trash").join(format!("replaced-{slug}.md")))
+}
+
+/// Undo an approval: the memory goes back to the inbox and the version it replaced (if any) is saved again.
+pub fn unapprove(vault: &Path, slug: &str) -> Result<(), String> {
+    let inbox = inbox_path(vault, slug)?;
+    if inbox.is_file() {
+        return Err(format!("\"{slug}\" is already waiting in the inbox"));
+    }
+    let m = scan(vault).into_iter().find(|m| m.slug == slug).ok_or_else(|| format!("no saved memory \"{slug}\""))?;
+    let mut proposal = m.clone();
+    let replaced = replaced_path(vault, slug)?;
+    if let Ok(text) = fs::read_to_string(&replaced) {
+        let old = parse(slug, &text);
+        proposal.updates = slug.to_string();
+        fs::remove_file(path_of(vault, &m)).map_err(|e| e.to_string())?;
+        write_atomic(&path_of(vault, &old), &render(&old))?;
+        let _ = fs::remove_file(&replaced);
+    } else {
+        fs::remove_file(path_of(vault, &m)).map_err(|e| e.to_string())?;
+    }
+    fs::create_dir_all(vault.join("_inbox")).map_err(|e| e.to_string())?;
+    write_atomic(&inbox, &render(&proposal))?;
+    rebuild_index(vault);
+    snapshot(vault, &format!("memory: undo approve {slug}"));
+    Ok(())
+}
+
+/// Undo a rejection: the newest rejected copy goes back to the inbox.
+pub fn unreject(vault: &Path, slug: &str) -> Result<(), String> {
+    let inbox = inbox_path(vault, slug)?;
+    if inbox.is_file() {
+        return Err(format!("\"{slug}\" is already waiting in the inbox"));
+    }
+    let prefix = format!("proposal-{slug}-");
+    let newest = fs::read_dir(vault.join("_trash"))
+        .map_err(|_| format!("no rejected proposal \"{slug}\""))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                // the rest must be a date, so "a" does not match "a-b"'s files
+                n.strip_prefix(&prefix).and_then(|r| r.strip_suffix(".md")).is_some_and(|d| d.len() == 10 && d.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
+            })
+        })
+        .max_by_key(|p| mtime_secs(p))
+        .ok_or_else(|| format!("no rejected proposal \"{slug}\""))?;
+    fs::create_dir_all(vault.join("_inbox")).map_err(|e| e.to_string())?;
+    fs::rename(&newest, &inbox).map_err(|e| e.to_string())?;
+    snapshot(vault, &format!("memory: undo reject {slug}"));
+    Ok(())
 }
 
 /// Reject a proposal (kept in `_trash/` so it can be recovered).
@@ -1521,6 +1581,57 @@ mod tests {
         assert!(approve(&v, "uses-vim").is_err());
         assert!(approve(&v, "../x").is_err());
         assert!(reject(&v, "nothing").is_err());
+        let _ = fs::remove_dir_all(v.parent().unwrap());
+    }
+
+    #[test]
+    fn approvals_and_rejections_can_be_undone() {
+        let v = vault("undo", "review");
+        let mut first = req("Prefers tabs", "preference");
+        first.explicit = true;
+        remember(&v, first).unwrap();
+        let mut change = req("Prefers tabs", "preference");
+        change.body = "Spaces now.".into();
+        remember(&v, change).unwrap();
+        remember(&v, req("Uses vim", "preference")).unwrap();
+        remember(&v, req("Uses", "preference")).unwrap();
+
+        // undoing a replacing approval restores the old version and re-queues the proposal
+        approve(&v, "prefers-tabs").unwrap();
+        unapprove(&v, "prefers-tabs").unwrap();
+        assert_eq!(scan(&v)[0].body, "Details for Prefers tabs.");
+        let back = scan_inbox(&v).into_iter().find(|m| m.slug == "prefers-tabs").unwrap();
+        assert_eq!((back.body.as_str(), back.updates.as_str()), ("Spaces now.", "prefers-tabs"));
+        assert!(!v.join("_trash").join("replaced-prefers-tabs.md").exists());
+        assert!(unapprove(&v, "prefers-tabs").is_err(), "already in the inbox");
+
+        // undoing a fresh approval removes the saved memory
+        approve(&v, "uses-vim").unwrap();
+        unapprove(&v, "uses-vim").unwrap();
+        assert_eq!(scan(&v).len(), 1);
+        assert!(v.join("_inbox").join("uses-vim.md").is_file());
+
+        // a later approval without a saved version never restores an old replaced copy
+        approve(&v, "prefers-tabs").unwrap();
+        forget(&v, "prefers-tabs").unwrap();
+        let mut again = req("Prefers tabs", "preference");
+        again.explicit = false;
+        remember(&v, again).unwrap();
+        approve(&v, "prefers-tabs").unwrap();
+        unapprove(&v, "prefers-tabs").unwrap();
+        assert!(scan(&v).iter().all(|m| m.slug != "prefers-tabs"));
+
+        // undo reject: only the exact slug, not "uses-vim" for "uses"
+        reject(&v, "uses-vim").unwrap();
+        reject(&v, "uses").unwrap();
+        unreject(&v, "uses").unwrap();
+        assert!(v.join("_inbox").join("uses.md").is_file());
+        assert!(!v.join("_inbox").join("uses-vim.md").exists());
+        assert!(unreject(&v, "uses").is_err());
+        unreject(&v, "uses-vim").unwrap();
+        assert!(v.join("_inbox").join("uses-vim.md").is_file());
+        assert!(unreject(&v, "uses-vim").is_err());
+        assert!(unapprove(&v, "../x").is_err());
         let _ = fs::remove_dir_all(v.parent().unwrap());
     }
 
