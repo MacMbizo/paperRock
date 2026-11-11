@@ -1,3 +1,5 @@
+import { attentionCount } from "../lib/memory";
+import { IconButton } from "./icons";
 import { useState } from "react";
 import { useStore } from "../store";
 import type { TreeNode } from "../lib/ipc";
@@ -79,30 +81,33 @@ function Node({ node, depth }: { node: TreeNode; depth: number }) {
 }
 
 export function Sidebar() {
-  const { workspace, tree, newNote, newFolder, createCollection, chooseWorkspace, setAiSettingsOpen, openGraph, importDocuments } = useStore();
+  const { workspace, tree, newNote, newFolder, createCollection, chooseWorkspace, setAiSettingsOpen, openGraph, importDocuments, setMemoryOpen, memoryDigest } = useStore();
+  const attention = attentionCount(memoryDigest);
   const [picking, setPicking] = useState(false);
   return (
     <aside className="w-64 shrink-0 flex flex-col border-r" style={{ background: "var(--bg-side)", borderColor: "var(--border)" }}>
-      <div className="p-3 flex items-center gap-2">
-        <button className="flex-1 text-left font-semibold truncate" onClick={chooseWorkspace} title={workspace ?? ""}>
+      <div className="px-3 pt-3 pb-1">
+        <button className="w-full text-left font-semibold truncate" onClick={chooseWorkspace} title={workspace ? `${workspace} (click to switch folder)` : "Open a folder"}>
           {workspace ? workspace.split(/[\\/]/).pop() : "paperRock"}
         </button>
-        <button title="New note" className="px-1" onClick={async () => { const n = await askText({ title: "New note", placeholder: "Note name" }); if (n) newNote("", n); }}>＋</button>
-        <button
-          title="Import Word, HTML or Markdown files"
-          className="px-1"
+      </div>
+      <div className="px-2 pb-2 flex items-center">
+        <IconButton icon="plus" label="New note" onClick={async () => { const n = await askText({ title: "New note", placeholder: "Note name" }); if (n) newNote("", n); }} />
+        <IconButton icon="folderPlus" label="New folder" onClick={async () => { const n = await askText({ title: "New folder", placeholder: "Folder name" }); if (n) newFolder(n); }} />
+        <IconButton icon="table" label="New collection from template" onClick={() => setPicking(!picking)} />
+        <span className="flex-1" />
+        <IconButton
+          icon="import"
+          label="Import Word, HTML or Markdown files"
           onClick={async () => {
             const picked = await openDialog({ multiple: true, filters: [{ name: "Documents", extensions: ["docx", "html", "htm", "md", "txt"] }] });
             if (Array.isArray(picked) && picked.length) importDocuments(picked);
             else if (typeof picked === "string") importDocuments([picked]);
           }}
-        >
-          ⤓
-        </button>
-        <button title="Link graph" className="px-1" onClick={() => openGraph()}>◉</button>
-        <button title="Settings" className="px-1" onClick={() => setAiSettingsOpen(true)}>⚙</button>
-        <button title="New collection from template" className="px-1" onClick={() => setPicking(!picking)}>▦</button>
-        <button title="New folder" className="px-1" onClick={async () => { const n = await askText({ title: "New folder", placeholder: "Folder name" }); if (n) newFolder(n); }}>▣</button>
+        />
+        <IconButton icon="graph" label="Link graph" onClick={() => openGraph()} />
+        {memoryDigest && <IconButton icon="memory" label="Agent memory: inbox and what changed" badge={attention} onClick={() => setMemoryOpen(true)} />}
+        <IconButton icon="settings" label="Settings" onClick={() => setAiSettingsOpen(true)} />
       </div>
       {picking && (
         <div className="mx-2 mb-2 rounded border p-1 text-sm" style={{ borderColor: "var(--border)" }}>

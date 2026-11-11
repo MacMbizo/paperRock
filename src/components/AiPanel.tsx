@@ -86,7 +86,7 @@ export function AiPanel() {
           )}
         </span>
       )}
-      {err && <div className="mt-2 p-2 rounded bg-red-500/15 text-red-500">{err}</div>}
+      {err && <div className="mt-2 p-2 rounded bg-red-500/15 text-[var(--danger)]">{err}</div>}
       {proposal && (
         <div className="mt-2 rounded border p-3" style={{ borderColor: "var(--border)", background: "var(--bg-side)" }}>
           {rows.length === 0 ? (
@@ -106,7 +106,7 @@ export function AiPanel() {
           <div className="flex gap-2 mt-2">
             {rows.length > 0 && (
               <button
-                className="px-3 py-1 rounded text-white"
+                className="px-3 py-1 rounded text-on-accent"
                 style={{ background: "var(--accent)" }}
                 onClick={() => {
                   setData(applyProposal(data, proposal, pick));

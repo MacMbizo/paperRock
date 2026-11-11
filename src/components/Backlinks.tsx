@@ -45,7 +45,7 @@ export function Backlinks({ path }: { path: string }) {
       ))}
       {broken.length > 0 && (
         <div className="mt-4">
-          <div className="font-medium mb-1 text-red-500">Broken links ({broken.length})</div>
+          <div className="font-medium mb-1 text-[var(--danger)]">Broken links ({broken.length})</div>
           {broken.map((t) => (
             <div key={t}>
               <span className="mr-2">[[{t}]]</span>

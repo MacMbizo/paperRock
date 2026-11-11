@@ -104,7 +104,7 @@ export function HistoryPanel({ path, onClose }: { path: string; onClose: () => v
             Version history uses Git inside the workspace folder. Your notes stay plain files; this only adds a hidden <code>.git</code> folder.
           </p>
           <button
-            className="px-3 py-1 rounded text-white disabled:opacity-50"
+            className="px-3 py-1 rounded text-on-accent disabled:opacity-50"
             style={{ background: "var(--accent)" }}
             disabled={busy}
             onClick={() =>
@@ -139,7 +139,7 @@ export function HistoryPanel({ path, onClose }: { path: string; onClose: () => v
             <span style={dim}>{changed(diff) ? "Compared with the current text (red = would come back, green = written since)" : "Identical to the current text"}</span>
             <span className="flex-1" />
             {changed(diff) && (
-              <button className="px-2 py-0.5 rounded text-white disabled:opacity-50" style={{ background: "var(--accent)" }} disabled={busy} onClick={restore}>
+              <button className="px-2 py-0.5 rounded text-on-accent disabled:opacity-50" style={{ background: "var(--accent)" }} disabled={busy} onClick={restore}>
                 Restore this version
               </button>
             )}

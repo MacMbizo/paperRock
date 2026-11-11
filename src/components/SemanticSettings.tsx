@@ -63,8 +63,8 @@ export function SemanticSettings({ s, setS }: { s: ipc.AiSettings; setS: (s: ipc
   };
 
   return (
-    <div className="mt-4 pt-3 border-t" style={border}>
-      <h3 className="font-semibold mb-1 text-sm">Semantic search</h3>
+    <div>
+      <h3 className="font-semibold mb-1">Search by meaning</h3>
       <p className="text-xs mb-2" style={dim}>
         Find notes by meaning (Ctrl+K → “meaning”). Claude has no embeddings API, so this uses Ollama or an OpenAI-compatible service. The index is a cache stored outside your notes.
       </p>
@@ -95,7 +95,7 @@ export function SemanticSettings({ s, setS }: { s: ipc.AiSettings; setS: (s: ipc
             </button>
             {status && <span className="text-xs" style={dim}>{statusText(status)}</span>}
           </div>
-          {msg && <p className="text-xs mt-1 text-red-500" style={msg.startsWith("Indexed") ? dim : undefined}>{msg}</p>}
+          {msg && <p className="text-xs mt-1 text-[var(--danger)]" style={msg.startsWith("Indexed") ? dim : undefined}>{msg}</p>}
         </>
       ) : (
         <p className="text-xs" style={dim}>Open a folder to build its index.</p>

@@ -331,6 +331,94 @@ pub async fn propose(
     Ok(clean(proposal, categories))
 }
 
+/// Is this base URL served from this machine?
+pub fn is_local_url(url: &str) -> bool {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let host = rest.split('/').next().unwrap_or("");
+    let host = host.rsplit('@').next().unwrap_or(host);
+    let host = if host.starts_with('[') { host.split(']').next().unwrap_or("").trim_start_matches('[') } else { host.split(':').next().unwrap_or("") };
+    matches!(host.to_lowercase().as_str(), "localhost" | "127.0.0.1" | "::1")
+}
+
+/// One structured completion against any provider, returning the model's raw JSON text.
+/// `schema` is enforced for Claude and Ollama; OpenAI-compatible APIs get json_object mode (the shape is in the prompt).
+/// Ollama gets a larger context window, since its default would silently truncate a long prompt.
+pub async fn complete_json(settings: &Settings, api_key: Option<String>, system: &str, user: &str, schema: &Value, max_tokens: u32) -> Result<String, String> {
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(300)).build().map_err(|e| e.to_string())?;
+    if settings.provider == "ollama" {
+        let url = format!("{}/api/chat", settings.ollama_url.trim_end_matches('/'));
+        let body = json!({
+            "model": settings.ollama_model,
+            "stream": false,
+            "format": schema,
+            "options": {"num_ctx": 16384},
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        });
+        let resp: Value = client.post(url).json(&body).send().await.map_err(|e| format!("could not reach Ollama (is it running?): {e}"))?.json().await.map_err(|e| e.to_string())?;
+        if let Some(err) = resp.get("error").and_then(|e| e.as_str()) {
+            return Err(format!("Ollama error: {err}"));
+        }
+        return resp.pointer("/message/content").and_then(|c| c.as_str()).map(String::from).ok_or_else(|| "no content in Ollama response".to_string());
+    }
+    if settings.provider == "openai" {
+        let key = api_key.ok_or("no API key set for this provider (open AI settings)")?;
+        let url = format!("{}/chat/completions", settings.openai_url.trim_end_matches('/'));
+        let body = json!({
+            "model": settings.openai_model,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": format!("{system}
+
+Respond with a single JSON object matching this JSON schema: {schema}")},
+                {"role": "user", "content": user}
+            ]
+        });
+        let resp: Value = client.post(url).bearer_auth(key).json(&body).send().await.map_err(|e| format!("could not reach the provider: {e}"))?.json().await.map_err(|e| e.to_string())?;
+        if let Some(err) = resp.get("error") {
+            return Err(format!("API error: {}", api_error_message(err)));
+        }
+        let choice = resp.get("choices").and_then(|c| c.get(0)).ok_or("no choices in response")?;
+        if choice.get("finish_reason").and_then(|f| f.as_str()) == Some("length") {
+            return Err("response was cut off (length)".into());
+        }
+        return choice.pointer("/message/content").and_then(|c| c.as_str()).map(String::from).ok_or_else(|| "no content in response (the model may have refused)".to_string());
+    }
+    let key = api_key.ok_or("no Claude API key set (open AI settings)")?;
+    let body = json!({
+        "model": settings.claude_model,
+        "max_tokens": max_tokens,
+        "system": system,
+        "messages": [{"role": "user", "content": user}],
+        "output_config": {"effort": "low", "format": {"type": "json_schema", "schema": schema}}
+    });
+    let resp: Value = client
+        .post("https://api.anthropic.com/v1/messages")
+        .header("x-api-key", key)
+        .header("anthropic-version", "2023-06-01")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("could not reach the Claude API: {e}"))?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(err) = resp.get("error") {
+        return Err(format!("Claude API error: {}", err.get("message").and_then(|m| m.as_str()).unwrap_or("unknown")));
+    }
+    match resp.get("stop_reason").and_then(|s| s.as_str()) {
+        Some("refusal") => return Err("Claude declined to process this".into()),
+        Some("max_tokens") => return Err("response was cut off (max_tokens)".into()),
+        _ => {}
+    }
+    resp.get("content")
+        .and_then(|c| c.as_array())
+        .and_then(|blocks| blocks.iter().find(|b| b.get("type").and_then(|t| t.as_str()) == Some("text")))
+        .and_then(|b| b.get("text"))
+        .and_then(|t| t.as_str())
+        .map(String::from)
+        .ok_or_else(|| "no text in Claude response".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

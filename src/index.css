@@ -8,11 +8,15 @@
   --bg-side: #f7f6f3;
   --bg-hover: #ecebe8;
   --fg: #37352f;
-  --fg-dim: #77746c;
+  --fg-dim: #6b685f;
   --border: #e6e4df;
-  --accent-l: #2383e2;
+  --accent-l: #1e73c6;
   --accent-d: #529cca;
   --accent: var(--accent-l);
+  /* text on top of an accent-coloured button: white in light mode, near-black on the lighter dark-mode accents */
+  --on-accent: #ffffff;
+  --danger: #c92a2f;
+  --warn: #b45309;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -25,11 +29,17 @@
     --fg-dim: #9a988f;
     --border: #2f2f2f;
     --accent: var(--accent-d);
+    --on-accent: #111111;
+    --danger: #ff6b70;
+    --warn: #f0a050;
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --on-accent: #111111;
+  --danger: #ff6b70;
+  --warn: #f0a050;
   --bg: #191919;
   --bg-side: #202020;
   --bg-hover: #2d2d2d;
@@ -40,13 +50,24 @@
 }
 
 :root[data-accent="violet"] { --accent-l: #7c5cdb; --accent-d: #a48cf0; }
-:root[data-accent="green"] { --accent-l: #2a9d6f; --accent-d: #4cc790; }
-:root[data-accent="orange"] { --accent-l: #d9730d; --accent-d: #f0a050; }
+:root[data-accent="green"] { --accent-l: #20845d; --accent-d: #4cc790; }
+:root[data-accent="orange"] { --accent-l: #b25d07; --accent-d: #f0a050; }
 :root[data-accent="rose"] { --accent-l: #d6336c; --accent-d: #f06595; }
 
 /* quieter scrollbars that follow the theme */
 * { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Tailwind 4 stops giving buttons a pointer cursor; clickable things should look clickable */
+button, [role="button"], [role="radio"], select, summary, label:has(input[type="checkbox"]), label:has(input[type="radio"]), input[type="checkbox"], input[type="radio"] { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+
+.text-on-accent { color: var(--on-accent); }
+
+/* respect the OS "reduce motion" setting */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
 
 html, body, #root { height: 100%; margin: 0; }
 body {

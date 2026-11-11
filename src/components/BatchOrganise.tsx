@@ -98,7 +98,7 @@ export function BatchOrganise({ dir }: { dir: string }) {
         <label className="flex items-center gap-1">
           <input type="checkbox" checked={onlyMissing} onChange={(e) => setOnlyMissing(e.target.checked)} /> only notes without a summary
         </label>
-        <button className="px-3 py-1 rounded text-white disabled:opacity-50" style={{ background: "var(--accent)" }} disabled={running} onClick={run}>
+        <button className="px-3 py-1 rounded text-on-accent disabled:opacity-50" style={{ background: "var(--accent)" }} disabled={running} onClick={run}>
           {running ? `Working… ${done}/${total}` : `Suggest for ${items.filter((i) => !onlyMissing || !i.data.summary).length} notes`}
         </button>
         {running && <button className="px-2 py-1" onClick={() => (cancel.current = true)}>Stop</button>}
@@ -116,7 +116,7 @@ export function BatchOrganise({ dir }: { dir: string }) {
             <div className="flex items-center gap-2">
               {rows.length > 0 && <input type="checkbox" checked={it.selected} onChange={(e) => setItems((all) => all.map((x) => (x.path === it.path ? { ...x, selected: e.target.checked } : x)))} />}
               <span className="font-medium">{it.path.split("/").pop()}</span>
-              {it.error && <span className="text-red-500">{it.error}</span>}
+              {it.error && <span className="text-[var(--danger)]">{it.error}</span>}
               {it.proposal && rows.length === 0 && <span style={dim}>no changes</span>}
             </div>
             {rows.map((r) => (

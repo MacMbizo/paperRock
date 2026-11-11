@@ -78,7 +78,7 @@ export function SplitPane({ path }: { path: string }) {
         <button className="px-1" title="Close split view" aria-label="Close split view" onClick={() => closeSplit()}>×</button>
       </div>
       <div className="flex-1 overflow-y-auto px-8 py-6">
-        {err && <div className="mb-3 p-2 rounded text-sm bg-red-500/15 text-red-500">{err}</div>}
+        {err && <div className="mb-3 p-2 rounded text-sm bg-red-500/15 text-[var(--danger)]">{err}</div>}
         {blocked ? (
           <p className="text-sm" style={dim}>This note is open in the main pane. Pick a different tab there to edit it here.</p>
         ) : (

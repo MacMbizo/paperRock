@@ -5,6 +5,7 @@ import { resolveLink } from "./lib/links";
 import { askConfirm } from "./lib/dialogs";
 import { addTab, closeTab as closeTabPure, dropUnder, isUnder, loadSavedTabs, restoreTabs, saveTabs } from "./lib/tabs";
 import { convertForImport, uniquePath } from "./lib/import";
+import { alwaysNotice } from "./lib/memory";
 import { TEMPLATES, defaultsFor, stringifySchema, type Schema } from "./lib/schema";
 
 interface State {
@@ -22,6 +23,12 @@ interface State {
   /** true while the link graph view is shown */
   graph: boolean;
   aiSettingsOpen: boolean;
+  /** which settings section to show when the dialog opens (null = the last one used) */
+  settingsSection: string | null;
+  /** the agent-memory inbox/digest panel is open */
+  memoryOpen: boolean;
+  /** what needs review in the memory vault (null when there is no vault) */
+  memoryDigest: ipc.MemoryDigest | null;
   data: Record<string, unknown>;
   body: string;
   /** bumps whenever a note is loaded, so the editor can reset its content */
@@ -43,6 +50,11 @@ interface State {
   openCollection: (dir: string) => Promise<void>;
   openBatch: (dir: string) => Promise<void>;
   openGraph: () => Promise<void>;
+  setMemoryOpen: (open: boolean) => void;
+  /** open Settings straight on a section, e.g. "memory" */
+  openSettings: (section: string) => void;
+  /** reload the memory digest; with `announce`, flag changed watch-outs in the notice bar */
+  refreshMemory: (announce?: boolean) => Promise<void>;
   /** write any pending debounced edit to disk now */
   saveNow: () => Promise<void>;
   /** convert .docx/.html/.md/.txt files into notes inside the Imported folder */
@@ -98,6 +110,9 @@ export const useStore = create<State>((set, get) => {
     batch: null,
     graph: false,
     aiSettingsOpen: false,
+    settingsSection: null,
+    memoryOpen: false,
+    memoryDigest: null,
     data: {},
     body: "",
     loadId: 0,
@@ -223,7 +238,22 @@ export const useStore = create<State>((set, get) => {
         await get().newNote(dir, name);
       }),
 
-    setAiSettingsOpen: (aiSettingsOpen) => set({ aiSettingsOpen }),
+    setAiSettingsOpen: (aiSettingsOpen) => set({ aiSettingsOpen, settingsSection: null }),
+
+    openSettings: (section) => set({ aiSettingsOpen: true, settingsSection: section }),
+
+    setMemoryOpen: (memoryOpen) => set({ memoryOpen }),
+
+    refreshMemory: async (announce = false) => {
+      try {
+        const memoryDigest = await ipc.memoryDigest();
+        set({ memoryDigest });
+        const msg = announce ? alwaysNotice(memoryDigest) : null;
+        if (msg && !get().notice) set({ notice: msg });
+      } catch {
+        set({ memoryDigest: null });
+      }
+    },
 
     createCollection: (name, templateKey) =>
       guard(async () => {

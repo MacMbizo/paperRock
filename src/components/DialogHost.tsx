@@ -58,8 +58,8 @@ function Modal({ req }: { req: DialogRequest }) {
           <button
             type="submit"
             autoFocus={req.kind === "confirm"}
-            className="px-3 py-1 rounded text-white"
-            style={{ background: req.kind === "confirm" && req.danger ? "#e5484d" : "var(--accent)" }}
+            className="px-3 py-1 rounded text-on-accent"
+            style={{ background: req.kind === "confirm" && req.danger ? "var(--danger)" : "var(--accent)" }}
           >
             {req.confirmLabel ?? (req.kind === "confirm" ? "OK" : "Create")}
           </button>

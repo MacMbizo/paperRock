@@ -6,12 +6,13 @@ import { Properties } from "./components/Properties";
 import { CommandPalette } from "./components/CommandPalette";
 import { Collection } from "./components/Collection";
 import { AiPanel } from "./components/AiPanel";
-import { AiSettings } from "./components/AiSettings";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { DialogHost } from "./components/DialogHost";
 import { ExportMenu } from "./components/ExportMenu";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { Backlinks } from "./components/Backlinks";
 import { GraphView } from "./components/GraphView";
+import { MemoryPanel } from "./components/MemoryPanel";
 import { BatchOrganise } from "./components/BatchOrganise";
 import { useEffect, useState } from "react";
 import { useStore } from "./store";
@@ -26,8 +27,11 @@ function hasSchema(nodes: TreeNode[], path: string): boolean {
 }
 
 export default function App() {
-  const { workspace, current, collection, batch, graph, notice, split, closeTab, aiSettingsOpen, setAiSettingsOpen, error, chooseWorkspace, openCollection, tree } = useStore();
+  const { workspace, current, collection, batch, graph, notice, split, closeTab, aiSettingsOpen, setAiSettingsOpen, memoryOpen, setMemoryOpen, refreshMemory, error, chooseWorkspace, openCollection, tree } = useStore();
   const [historyFor, setHistoryFor] = useState<string | null>(null);
+  useEffect(() => {
+    void refreshMemory(true); // badge, and flag changed watch-outs straight away
+  }, [refreshMemory]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "w" && current) {
@@ -49,13 +53,13 @@ export default function App() {
       <TabBar />
       <div className="flex-1 flex min-h-0">
       <main className="flex-1 overflow-y-auto min-w-0">
-        {error && <div className="m-4 p-2 rounded text-sm bg-red-500/15 text-red-500">{error}</div>}
+        {error && <div className="m-4 p-2 rounded text-sm bg-red-500/15 text-[var(--danger)]">{error}</div>}
         {notice && <div className="m-4 p-2 rounded text-sm" style={{ background: "var(--bg-hover)" }}>{notice}</div>}
         {!workspace ? (
           <div className="h-full flex flex-col items-center justify-center gap-3">
             <h1 className="text-3xl font-bold">paperRock</h1>
             <p style={{ color: "var(--fg-dim)" }}>Open a folder of markdown files to begin.</p>
-            <button className="px-4 py-2 rounded text-white" style={{ background: "var(--accent)" }} onClick={chooseWorkspace}>
+            <button className="px-4 py-2 rounded text-on-accent" style={{ background: "var(--accent)" }} onClick={chooseWorkspace}>
               Open folder
             </button>
           </div>
@@ -96,7 +100,8 @@ export default function App() {
       </div>
       <CommandPalette />
       <DialogHost />
-      {aiSettingsOpen && <AiSettings onClose={() => setAiSettingsOpen(false)} />}
+      {memoryOpen && <MemoryPanel onClose={() => setMemoryOpen(false)} />}
+      {aiSettingsOpen && <SettingsDialog onClose={() => setAiSettingsOpen(false)} />}
     </div>
   );
 }

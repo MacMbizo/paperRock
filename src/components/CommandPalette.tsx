@@ -101,7 +101,7 @@ export function CommandPalette() {
               {h.snippet && <div className="truncate text-xs" style={{ color: "var(--fg-dim)" }}>{h.snippet}</div>}
             </Command.Item>
           ))}
-          {err && <div className="px-3 py-2 text-sm text-red-500">{err}</div>}
+          {err && <div className="px-3 py-2 text-sm text-[var(--danger)]">{err}</div>}
           {!err && q && hits.length === 0 && (
             <div className="px-3 py-2 text-sm" style={{ color: "var(--fg-dim)" }}>
               {mode === "meaning" && q.trim().length < 3 ? "Keep typing…" : "No results"}

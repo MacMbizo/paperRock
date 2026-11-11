@@ -30,7 +30,7 @@ export function GraphView() {
     return d;
   }, [graph]);
 
-  if (err) return <div className="m-6 p-2 rounded text-sm bg-red-500/15 text-red-500">{err}</div>;
+  if (err) return <div className="m-6 p-2 rounded text-sm bg-red-500/15 text-[var(--danger)]">{err}</div>;
   if (!graph) return <div className="p-6" style={dim}>Loading…</div>;
 
   const near = (p: string) => hover === p || graph.edges.some((e) => (e.from === hover && e.to === p) || (e.to === hover && e.from === p));
@@ -68,7 +68,7 @@ export function GraphView() {
 
       {graph.broken.length > 0 && (
         <div className="mt-6 text-sm">
-          <div className="font-medium mb-1 text-red-500">Broken links</div>
+          <div className="font-medium mb-1 text-[var(--danger)]">Broken links</div>
           {graph.broken.map((b, i) => (
             <div key={i}>
               <button className="underline" style={{ color: "var(--accent)" }} onClick={() => openNote(b.from)}>

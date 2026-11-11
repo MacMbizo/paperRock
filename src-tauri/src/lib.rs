@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -6,9 +6,14 @@ use tauri::{Emitter, Manager, State};
 
 mod ai;
 mod claude;
+mod claude_setup;
 mod embed;
 mod git;
+mod growth;
 pub mod mcp;
+mod memory;
+mod semantic_memory;
+use ai::is_local_url;
 mod library;
 
 #[derive(Default)]
@@ -421,6 +426,383 @@ fn import_read(path: String) -> Result<tauri::ipc::Response, String> {
     fs::read(&p).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
 }
 
+// ---- memory vault ---------------------------------------------------------------
+
+fn memory_settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("memory-settings.json"))
+}
+
+fn memory_settings_value(app: &tauri::AppHandle) -> serde_json::Value {
+    memory_settings_path(app)
+        .ok()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// Set one key in memory-settings.json, keeping the others.
+fn put_memory_setting(app: &tauri::AppHandle, key: &str, value: serde_json::Value) -> Result<(), String> {
+    let mut v = memory_settings_value(app);
+    v[key] = value;
+    fs::write(memory_settings_path(app)?, v.to_string()).map_err(|e| e.to_string())
+}
+
+fn saved_vault(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let v = memory_settings_value(app);
+    v.get("vault").and_then(|p| p.as_str()).filter(|p| !p.is_empty()).map(PathBuf::from)
+}
+
+#[derive(Serialize)]
+struct MemoryInfo {
+    /// configured vault folder, if any
+    vault: Option<String>,
+    /// suggested folder for a new vault
+    suggested: String,
+    status: memory::Status,
+}
+
+fn memory_info_for(app: &tauri::AppHandle) -> MemoryInfo {
+    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
+    let vault = saved_vault(app);
+    let status = vault.as_deref().map(memory::status).unwrap_or_else(|| memory::status(Path::new("")));
+    MemoryInfo { vault: vault.map(|v| v.to_string_lossy().to_string()), suggested: Path::new(&home).join("paperRock-memory").to_string_lossy().to_string(), status }
+}
+
+#[tauri::command]
+fn memory_info(app: tauri::AppHandle) -> MemoryInfo {
+    memory_info_for(&app)
+}
+
+/// Use `path` as the memory vault, creating it (and a git repo) if it is not one yet.
+#[tauri::command]
+fn memory_setup(app: tauri::AppHandle, path: String) -> Result<MemoryInfo, String> {
+    let p = PathBuf::from(path.trim());
+    if p.as_os_str().is_empty() || !p.is_absolute() {
+        return Err("choose a full folder path".into());
+    }
+    memory::init_vault(&p)?;
+    put_memory_setting(&app, "vault", serde_json::json!(p.to_string_lossy()))?;
+    Ok(memory_info_for(&app))
+}
+
+#[tauri::command]
+fn memory_set_mode(app: tauri::AppHandle, mode: String) -> Result<MemoryInfo, String> {
+    let v = saved_vault(&app).ok_or("no memory vault set up")?;
+    memory::set_mode(&v, &mode)?;
+    Ok(memory_info_for(&app))
+}
+
+/// Import Claude Code's own memory files into the vault. Returns (imported, skipped).
+#[tauri::command]
+fn memory_import_claude(app: tauri::AppHandle) -> Result<(usize, usize), String> {
+    let v = saved_vault(&app).ok_or("no memory vault set up")?;
+    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).map_err(|_| "no home folder".to_string())?;
+    memory::import_claude(&v, &Path::new(&home).join(".claude").join("projects"))
+}
+
+fn vault_of(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    saved_vault(app).ok_or_else(|| "no memory vault set up".to_string())
+}
+
+#[tauri::command]
+fn memory_list(app: tauri::AppHandle) -> Result<memory::Listing, String> {
+    Ok(memory::list_all(&vault_of(&app)?))
+}
+
+#[tauri::command]
+fn memory_digest(app: tauri::AppHandle) -> Result<Option<memory::Digest>, String> {
+    // no vault yet is not an error: there is just nothing to review
+    Ok(saved_vault(&app).filter(|v| v.join("_vault.yaml").is_file()).map(|v| memory::digest(&v)))
+}
+
+#[tauri::command]
+fn memory_approve(app: tauri::AppHandle, slug: String) -> Result<(), String> {
+    memory::approve(&vault_of(&app)?, &slug)
+}
+
+#[tauri::command]
+fn memory_reject(app: tauri::AppHandle, slug: String) -> Result<(), String> {
+    memory::reject(&vault_of(&app)?, &slug)
+}
+
+#[tauri::command]
+fn memory_edit(app: tauri::AppHandle, edit: memory::Edit) -> Result<(), String> {
+    memory::edit(&vault_of(&app)?, edit)
+}
+
+#[tauri::command]
+fn memory_confirm(app: tauri::AppHandle, slug: String) -> Result<(), String> {
+    memory::confirm(&vault_of(&app)?, &slug).map(|_| ())
+}
+
+#[tauri::command]
+fn memory_forget(app: tauri::AppHandle, slug: String) -> Result<(), String> {
+    memory::forget(&vault_of(&app)?, &slug).map(|_| ())
+}
+
+#[tauri::command]
+fn memory_mark_reviewed(app: tauri::AppHandle) -> Result<(), String> {
+    memory::mark_reviewed(&vault_of(&app)?)
+}
+
+#[tauri::command]
+fn memory_set_digest_days(app: tauri::AppHandle, days: u64) -> Result<(), String> {
+    memory::set_digest_days(&vault_of(&app)?, days)
+}
+
+// ---- Claude Code setup (hook + CLAUDE.md) ---------------------------------------
+
+fn claude_home() -> Result<PathBuf, String> {
+    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).map_err(|_| "no home folder".to_string())?;
+    Ok(Path::new(&home).join(".claude"))
+}
+
+fn expected_hook(app: &tauri::AppHandle, include_local: bool) -> Result<String, String> {
+    let vault = vault_of(app)?;
+    let (exe, found) = mcp_info()?;
+    if !found {
+        return Err("the MCP server (paperrock-mcp) was not found next to the app".into());
+    }
+    Ok(claude_setup::hook_command(&exe, &vault.to_string_lossy(), include_local))
+}
+
+/// Whether Claude Code already has this app's memory server registered ("none" | "current" | "stale" | "unknown").
+fn claude_json_path() -> Result<PathBuf, String> {
+    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).map_err(|_| "no home folder".to_string())?;
+    Ok(Path::new(&home).join(".claude.json"))
+}
+
+fn mcp_fix_plan_for(app: &tauri::AppHandle, local_client: bool) -> Result<Vec<claude_setup::McpCmd>, String> {
+    let vault = vault_of(app)?;
+    let (exe, found) = mcp_info()?;
+    if !found {
+        return Err("the MCP server (paperrock-mcp) was not found next to the app".into());
+    }
+    Ok(claude_setup::mcp_fix_plan(&claude_json_path()?, &exe, &vault.to_string_lossy(), local_client))
+}
+
+/// The terminal commands the one-click fix would run, as readable lines.
+#[tauri::command]
+fn claude_mcp_fix_preview(app: tauri::AppHandle, local_client: bool) -> Result<Vec<String>, String> {
+    Ok(mcp_fix_plan_for(&app, local_client)?.iter().map(|c| c.display()).collect())
+}
+
+/// Run those commands with the `claude` CLI. Only called after the user confirmed the preview.
+#[tauri::command]
+async fn claude_mcp_fix_run(app: tauri::AppHandle, local_client: bool) -> Result<Vec<String>, String> {
+    let plan = mcp_fix_plan_for(&app, local_client)?;
+    blocking(move || claude_setup::run_mcp_plan(&plan)).await
+}
+
+#[tauri::command]
+fn claude_mcp_status(app: tauri::AppHandle) -> Result<String, String> {
+    let vault = vault_of(&app)?;
+    let (exe, _) = mcp_info()?;
+    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).map_err(|_| "no home folder".to_string())?;
+    Ok(claude_setup::mcp_registration(&Path::new(&home).join(".claude.json"), &exe, &vault.to_string_lossy()))
+}
+
+#[tauri::command]
+fn claude_setup_status(app: tauri::AppHandle, include_local: bool) -> Result<claude_setup::Status, String> {
+    Ok(claude_setup::status(&claude_home()?, &expected_hook(&app, include_local)?))
+}
+
+#[tauri::command]
+fn claude_setup_preview(app: tauri::AppHandle, include_local: bool) -> Result<claude_setup::Preview, String> {
+    Ok(claude_setup::preview(&claude_home()?, &expected_hook(&app, include_local)?))
+}
+
+/// Install (or update) the SessionStart hook and the CLAUDE.md block. Only called after the user confirmed the preview.
+#[tauri::command]
+fn claude_setup_install(app: tauri::AppHandle, include_local: bool) -> Result<claude_setup::Status, String> {
+    let dir = claude_home()?;
+    let command = expected_hook(&app, include_local)?;
+    claude_setup::install_hook(&dir, &command)?;
+    claude_setup::install_snippet(&dir)?;
+    Ok(claude_setup::status(&dir, &command))
+}
+
+#[tauri::command]
+fn claude_setup_remove(app: tauri::AppHandle, include_local: bool) -> Result<claude_setup::Status, String> {
+    let dir = claude_home()?;
+    claude_setup::remove_hook(&dir)?;
+    claude_setup::remove_snippet(&dir)?;
+    Ok(claude_setup::status(&dir, &expected_hook(&app, include_local)?))
+}
+
+// ---- projects and creating memories ------------------------------------------------
+
+#[tauri::command]
+fn memory_projects(app: tauri::AppHandle) -> Result<Vec<memory::ProjectInfo>, String> {
+    Ok(memory::projects(&vault_of(&app)?))
+}
+
+/// The text that would go into a project's CLAUDE.md (shareable notes only).
+#[tauri::command]
+fn memory_project_preview(app: tauri::AppHandle, project: String) -> Result<String, String> {
+    Ok(memory::project_block(&vault_of(&app)?, &project))
+}
+
+/// Write (or refresh) the paperRock block in `<folder>/CLAUDE.md`. Everything else in that file is left alone.
+#[tauri::command]
+fn memory_project_write(app: tauri::AppHandle, project: String, folder: String, target: Option<String>) -> Result<String, String> {
+    let dir = PathBuf::from(folder.trim());
+    if !dir.is_absolute() || !dir.is_dir() {
+        return Err("choose an existing project folder".into());
+    }
+    let t = memory::target(target.as_deref().unwrap_or("claude")).ok_or("unknown target")?;
+    let block = memory::project_block(&vault_of(&app)?, &project);
+    let path = dir.join(t.path);
+    // a brand-new file gets the tool's required header (e.g. Cursor rule frontmatter); an existing one keeps its own
+    let content = if path.exists() { block } else { format!("{}{}", t.header, block) };
+    claude_setup::put_block(&path, memory::PROJECT_START, memory::PROJECT_END, &content)?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn memory_targets() -> Vec<memory::TargetInfo> {
+    memory::targets()
+}
+
+#[tauri::command]
+fn memory_health(app: tauri::AppHandle) -> Result<memory::Health, String> {
+    Ok(memory::health(&vault_of(&app)?))
+}
+
+#[derive(Deserialize)]
+struct NewMemory {
+    name: String,
+    #[serde(rename = "type")]
+    mtype: String,
+    description: String,
+    body: String,
+    scope: String,
+    #[serde(default)]
+    trigger: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    surface: String,
+    share: String,
+}
+
+/// A memory the user writes themselves: saved straight away as user-stated.
+#[tauri::command]
+fn memory_create(app: tauri::AppHandle, memory: NewMemory) -> Result<String, String> {
+    let m = memory;
+    let req = memory::Req {
+        name: m.name,
+        description: m.description,
+        body: m.body,
+        mtype: m.mtype,
+        scope: Some(m.scope),
+        tags: m.tags,
+        surface: Some(m.surface),
+        share: Some(m.share),
+        confidence: None,
+        explicit: true,
+        origin: "app".into(),
+        force: true,
+        trigger: Some(m.trigger),
+    };
+    match memory::remember(&vault_of(&app)?, req)? {
+        memory::Outcome::Saved { slug, .. } | memory::Outcome::Queued { slug } | memory::Outcome::Similar { slug } => Ok(slug),
+    }
+}
+
+// ---- growth analysis ---------------------------------------------------------------
+
+/// Where the growth analysis would run, given the user's permission setting.
+fn analysis_settings(app: &tauri::AppHandle) -> (ai::Settings, bool) {
+    let allow = memory_settings_value(app).get("allow_cloud_analysis").and_then(|v| v.as_bool()).unwrap_or(false);
+    let mut s = load_settings(app);
+    if !allow {
+        s.provider = "ollama".into();
+    }
+    // a model chosen just for the analysis (a bigger local model than the one used for quick summaries)
+    if s.provider == "ollama" {
+        if let Some(m) = memory_settings_value(app).get("analysis_model").and_then(|v| v.as_str()).filter(|m| !m.trim().is_empty()) {
+            s.ollama_model = m.trim().to_string();
+        }
+    }
+    let local = match s.provider.as_str() {
+        "ollama" => is_local_url(&s.ollama_url),
+        "openai" => is_local_url(&s.openai_url),
+        _ => false,
+    };
+    (s, local)
+}
+
+#[derive(Serialize)]
+struct GrowthInfo {
+    allow_cloud: bool,
+    /// "ollama" | "claude" | "openai"
+    provider: String,
+    model: String,
+    /// the analysis runs on this machine
+    local: bool,
+    last_analysis: u64,
+}
+
+#[tauri::command]
+fn memory_growth_info(app: tauri::AppHandle) -> Result<GrowthInfo, String> {
+    let allow_cloud = memory_settings_value(&app).get("allow_cloud_analysis").and_then(|v| v.as_bool()).unwrap_or(false);
+    let (s, local) = analysis_settings(&app);
+    let model = match s.provider.as_str() {
+        "ollama" => s.ollama_model.clone(),
+        "openai" => s.openai_model.clone(),
+        _ => s.claude_model.clone(),
+    };
+    let last_analysis = saved_vault(&app).filter(|v| v.join("_vault.yaml").is_file()).and_then(|v| memory::digest_last_analysis(&v)).unwrap_or(0);
+    Ok(GrowthInfo { allow_cloud, provider: s.provider, model, local, last_analysis })
+}
+
+#[tauri::command]
+fn memory_set_analysis_model(app: tauri::AppHandle, model: String) -> Result<(), String> {
+    put_memory_setting(&app, "analysis_model", serde_json::json!(model.trim()))
+}
+
+#[tauri::command]
+fn memory_set_allow_cloud(app: tauri::AppHandle, allow: bool) -> Result<(), String> {
+    put_memory_setting(&app, "allow_cloud_analysis", serde_json::json!(allow))
+}
+
+#[derive(Serialize)]
+struct AnalysisResult {
+    proposed: usize,
+    failed: Vec<String>,
+    /// notes the model was shown
+    sent: usize,
+    /// notes held back by their sharing setting
+    withheld: usize,
+    local: bool,
+    /// patterns the model suggested before the checks (so "none" can be told apart from "none survived")
+    returned: usize,
+}
+
+/// Analyse the saved memories and propose growth entries to the Inbox. Runs locally unless the user allowed otherwise.
+#[tauri::command]
+async fn memory_analyse(app: tauri::AppHandle) -> Result<AnalysisResult, String> {
+    let vault = vault_of(&app)?;
+    let (settings, local) = analysis_settings(&app);
+    let all = memory::scan(&vault);
+    let existing: Vec<memory::Memory> = all.iter().filter(|m| m.mtype == "growth").cloned().collect();
+    let input = growth::build_input(&all, &memory::today(), !local);
+    if input.included < growth::MIN_NOTES {
+        return Err(format!("only {} usable notes so far; save at least {} lessons, corrections or preferences first", input.included, growth::MIN_NOTES));
+    }
+    let key = if settings.provider == "ollama" { None } else { api_key(&settings) };
+    let text = ai::complete_json(&settings, key, growth::system_prompt(), &growth::user_prompt(&input, &existing), &growth::schema(), 4096).await?;
+    let raw = growth::parse(&text)?;
+    let returned = raw.len();
+    let entries = growth::clean(raw, &input.names, &existing);
+    let applied = growth::apply(&vault, &entries);
+    memory::mark_analysed(&vault)?;
+    Ok(AnalysisResult { proposed: applied.proposed, failed: applied.failed, sent: input.included, withheld: input.withheld, local, returned })
+}
+
 /// Where the MCP server binary lives (next to the app) and whether it is there.
 #[tauri::command]
 fn mcp_info() -> Result<(String, bool), String> {
@@ -621,6 +1003,36 @@ pub fn run() {
             read_folder_notes,
             link_index,
             mcp_info,
+            memory_info,
+            memory_setup,
+            memory_set_mode,
+            memory_import_claude,
+            memory_list,
+            memory_growth_info,
+            memory_set_allow_cloud,
+            memory_set_analysis_model,
+            memory_analyse,
+            memory_projects,
+            memory_project_preview,
+            memory_project_write,
+            memory_targets,
+            memory_health,
+            memory_create,
+            claude_mcp_status,
+            claude_mcp_fix_preview,
+            claude_mcp_fix_run,
+            claude_setup_status,
+            claude_setup_preview,
+            claude_setup_install,
+            claude_setup_remove,
+            memory_digest,
+            memory_approve,
+            memory_reject,
+            memory_edit,
+            memory_confirm,
+            memory_forget,
+            memory_mark_reviewed,
+            memory_set_digest_days,
             export_write,
             import_read,
             semantic_status,
@@ -659,6 +1071,16 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn local_urls_are_recognised() {
+        for u in ["http://localhost:11434", "http://127.0.0.1:11434/v1", "http://[::1]:11434", "localhost", "HTTP://LOCALHOST/x"] {
+            assert!(is_local_url(u), "{u}");
+        }
+        for u in ["https://api.openai.com/v1", "http://192.168.1.50:11434", "https://localhost.evil.com/v1", "http://user@evil.com", "https://x.com/localhost"] {
+            assert!(!is_local_url(u), "{u}");
+        }
     }
 
     #[test]

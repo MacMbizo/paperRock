@@ -16,8 +16,8 @@ export function McpInfo() {
   }, []);
 
   if (!info) return null;
-  if (!workspace) return <p className="text-xs" style={dim}>Open a folder first to get the agent connection command.</p>;
-  if (!info[1]) return <p className="text-xs" style={dim}>The MCP server (paperrock-mcp) was not found next to the app: {info[0]}</p>;
+  if (!workspace) return <><h3 className="font-semibold mb-1">Connect your notes to agents</h3><p className="text-xs" style={dim}>Open a folder first to get the agent connection command.</p></>;
+  if (!info[1]) return <><h3 className="font-semibold mb-1">Connect your notes to agents</h3><p className="text-xs" style={dim}>The MCP server (paperrock-mcp) was not found next to the app: {info[0]}</p></>;
 
   const cmds = mcpCommands(info[0], workspace);
   const copy = async (label: string, text: string) => {
@@ -40,8 +40,8 @@ export function McpInfo() {
   );
 
   return (
-    <div className="mt-4 pt-3 border-t" style={{ borderColor: "var(--border)" }}>
-      <h3 className="font-semibold mb-1 text-sm">Connect agents (MCP)</h3>
+    <div>
+      <h3 className="font-semibold mb-1">Connect your notes to agents</h3>
       <p className="text-xs mb-2" style={dim}>
         Lets Claude Code or any MCP client use the agents and skills in your Agents/Skills collections on demand (list_library, get_skill, get_agent, plus MCP prompts and resources), and search and read your notes. Edit a skill here and every connected tool sees the change immediately. Run the command in a terminal.
       </p>

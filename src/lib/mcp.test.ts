@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mcpCommands } from "./mcp";
+import { mcpCommands, memoryCommands } from "./mcp";
 
 describe("mcpCommands", () => {
   const exe = String.raw`C:\App\paperrock-mcp.exe`;
@@ -18,5 +18,22 @@ describe("mcpCommands", () => {
 
   it("produces valid JSON config", () => {
     expect(JSON.parse(c.json).mcpServers.paperrock).toEqual({ command: exe, args: [ws] });
+  });
+});
+
+describe("memoryCommands", () => {
+  const exe = String.raw`C:\App\paperrock-mcp.exe`;
+  const vault = String.raw`C:\Users\me\paperRock-memory`;
+
+  it("points the server at the vault and defaults to a cloud client", () => {
+    const c = memoryCommands(exe, vault);
+    expect(c.add).toBe(`claude mcp add paperrock-memory -s user -- "${exe}" --vault "${vault}"`);
+    expect(c.add).not.toContain("--trust");
+    expect(c.briefing.endsWith(" --briefing")).toBe(true);
+    expect(JSON.parse(c.json).mcpServers["paperrock-memory"]).toEqual({ command: exe, args: ["--vault", vault] });
+  });
+
+  it("only marks a client local when asked", () => {
+    expect(memoryCommands(exe, vault, true).add).toContain("--trust local");
   });
 });

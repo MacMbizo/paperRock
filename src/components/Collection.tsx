@@ -85,7 +85,7 @@ export function Collection({ dir }: { dir: string }) {
     return out;
   }, [rows, filter, sort]);
 
-  if (err) return <div className="m-6 p-2 rounded text-sm bg-red-500/15 text-red-500">{err}</div>;
+  if (err) return <div className="m-6 p-2 rounded text-sm bg-red-500/15 text-[var(--danger)]">{err}</div>;
   if (!schema) return <div className="p-6" style={dim}>Loading…</div>;
 
   const groupField = schema.fields.find((f) => f.key === schema.groupBy && f.type === "select");
@@ -127,7 +127,7 @@ export function Collection({ dir }: { dir: string }) {
           schema
         </button>
         <button
-          className="px-3 py-1 rounded text-white text-sm"
+          className="px-3 py-1 rounded text-on-accent text-sm"
           style={{ background: "var(--accent)" }}
           onClick={async () => {
             const n = await askText({ title: "New note", message: `In ${schema.name}`, placeholder: "Note name" });
@@ -152,7 +152,7 @@ export function Collection({ dir }: { dir: string }) {
           />
           <div className="flex gap-2 items-center">
             <button
-              className="px-3 py-1 rounded text-white text-sm"
+              className="px-3 py-1 rounded text-on-accent text-sm"
               style={{ background: "var(--accent)" }}
               onClick={async () => {
                 if (!parseSchema(editing)) return setErr("Schema not saved: it needs a `fields` list.");
@@ -320,7 +320,7 @@ function Board({
                 onDragStart={(e) => e.dataTransfer.setData("text/plain", r.path)}
                 onClick={() => onOpen(r.path)}
                 className="rounded border p-2 mb-2 cursor-pointer text-sm"
-                style={{ background: "var(--bg)", borderColor: Object.keys(problems(schema, r.data)).length ? "#e5484d" : "var(--border)" }}
+                style={{ background: "var(--bg)", borderColor: Object.keys(problems(schema, r.data)).length ? "var(--danger)" : "var(--border)" }}
               >
                 <div className="font-medium">{r.title}</div>
                 <div className="text-xs mt-1" style={dim}>

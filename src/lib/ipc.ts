@@ -101,3 +101,163 @@ export const semanticSearch = (query: string, k = 12) => invoke<(SearchHit & { s
 
 export const exportWrite = (path: string, data: Uint8Array) => invoke<void>("export_write", { path, data: Array.from(data) });
 export const importRead = (path: string) => invoke<ArrayBuffer>("import_read", { path });
+
+export interface MemoryStatus {
+  exists: boolean;
+  mode: "review" | "balanced" | "auto";
+  total: number;
+  by_type: [string, number][];
+  inbox: number;
+  is_repo: boolean;
+}
+export interface MemoryInfo {
+  vault: string | null;
+  suggested: string;
+  status: MemoryStatus;
+}
+export const memoryInfo = () => invoke<MemoryInfo>("memory_info");
+export const memorySetup = (path: string) => invoke<MemoryInfo>("memory_setup", { path });
+export const memorySetMode = (mode: string) => invoke<MemoryInfo>("memory_set_mode", { mode });
+export const memoryImportClaude = () => invoke<[number, number]>("memory_import_claude");
+
+export interface Memory {
+  slug: string;
+  name: string;
+  description: string;
+  mtype: string;
+  scope: string;
+  surface: "always" | "digest" | "silent";
+  share: "any" | "local-only" | "never";
+  confidence: "high" | "medium" | "low";
+  source: string;
+  origin: string;
+  created: string;
+  last_confirmed: string;
+  expires: string;
+  tags: string[];
+  updates: string;
+  /** lessons: when this applies */
+  trigger: string;
+  body: string;
+}
+export interface InboxItem {
+  proposal: Memory;
+  existing: Memory | null;
+}
+export interface MemoryListing {
+  saved: Memory[];
+  inbox: InboxItem[];
+}
+export interface MemoryDigest {
+  inbox: number;
+  new: Memory[];
+  updated: Memory[];
+  always: string[];
+  stale: number;
+  digest_days: number;
+  due: boolean;
+  last_review: number;
+  growth_due: boolean;
+  last_analysis: number;
+}
+export interface MemoryEdit {
+  slug: string;
+  inbox: boolean;
+  type: string;
+  description: string;
+  body: string;
+  scope: string;
+  surface: string;
+  share: string;
+  confidence: string;
+  tags: string[];
+  expires: string;
+  trigger: string;
+}
+export const memoryList = () => invoke<MemoryListing>("memory_list");
+export const memoryDigest = () => invoke<MemoryDigest | null>("memory_digest");
+export const memoryApprove = (slug: string) => invoke<void>("memory_approve", { slug });
+export const memoryReject = (slug: string) => invoke<void>("memory_reject", { slug });
+export const memoryEdit = (edit: MemoryEdit) => invoke<void>("memory_edit", { edit });
+export const memoryConfirm = (slug: string) => invoke<void>("memory_confirm", { slug });
+export const memoryForget = (slug: string) => invoke<void>("memory_forget", { slug });
+export const memoryMarkReviewed = () => invoke<void>("memory_mark_reviewed");
+export const memorySetDigestDays = (days: number) => invoke<void>("memory_set_digest_days", { days });
+
+export interface ClaudeSetupStatus {
+  hook: "none" | "current" | "outdated" | "error";
+  hook_command: string | null;
+  claude_md: boolean;
+  error: string | null;
+}
+export interface ClaudeSetupPreview {
+  settings_path: string;
+  claude_md_path: string;
+  command: string;
+  snippet: string;
+}
+export const claudeSetupStatus = (includeLocal: boolean) => invoke<ClaudeSetupStatus>("claude_setup_status", { includeLocal });
+export const claudeSetupPreview = (includeLocal: boolean) => invoke<ClaudeSetupPreview>("claude_setup_preview", { includeLocal });
+export const claudeSetupInstall = (includeLocal: boolean) => invoke<ClaudeSetupStatus>("claude_setup_install", { includeLocal });
+export const claudeSetupRemove = (includeLocal: boolean) => invoke<ClaudeSetupStatus>("claude_setup_remove", { includeLocal });
+
+export interface ProjectInfo {
+  name: string;
+  count: number;
+}
+export interface NewMemory {
+  name: string;
+  type: string;
+  description: string;
+  body: string;
+  scope: string;
+  trigger: string;
+  tags: string[];
+  surface: string;
+  share: string;
+}
+export const memoryProjects = () => invoke<ProjectInfo[]>("memory_projects");
+export const memoryProjectPreview = (project: string) => invoke<string>("memory_project_preview", { project });
+export const memoryProjectWrite = (project: string, folder: string, target: string) => invoke<string>("memory_project_write", { project, folder, target });
+export interface ExportTarget {
+  id: string;
+  label: string;
+  path: string;
+}
+export interface MemoryHealth {
+  stale: Memory[];
+  expired: Memory[];
+  unused: Memory[];
+  overlaps: [Memory, Memory][];
+  low_confidence: Memory[];
+  total: number;
+}
+export const memoryTargets = () => invoke<ExportTarget[]>("memory_targets");
+export const memoryHealth = () => invoke<MemoryHealth>("memory_health");
+export const memoryCreate = (memory: NewMemory) => invoke<string>("memory_create", { memory });
+
+export interface GrowthInfo {
+  allow_cloud: boolean;
+  provider: string;
+  model: string;
+  local: boolean;
+  last_analysis: number;
+}
+export interface AnalysisResult {
+  proposed: number;
+  failed: string[];
+  sent: number;
+  withheld: number;
+  local: boolean;
+  returned: number;
+}
+export const memoryGrowthInfo = () => invoke<GrowthInfo>("memory_growth_info");
+export const memorySetAllowCloud = (allow: boolean) => invoke<void>("memory_set_allow_cloud", { allow });
+export const memorySetAnalysisModel = (model: string) => invoke<void>("memory_set_analysis_model", { model });
+export const memoryAnalyse = () => invoke<AnalysisResult>("memory_analyse");
+
+export type McpRegistration = "none" | "current" | "stale" | "unknown";
+export const claudeMcpStatus = () => invoke<McpRegistration>("claude_mcp_status");
+
+export const claudeMcpFixPreview = (localClient: boolean) => invoke<string[]>("claude_mcp_fix_preview", { localClient });
+export const claudeMcpFixRun = (localClient: boolean) => invoke<string[]>("claude_mcp_fix_run", { localClient });

@@ -15,3 +15,14 @@ export function mcpCommands(exe: string, workspace: string): McpCommands {
     json: JSON.stringify({ mcpServers: { paperrock: { command: exe, args: [workspace] } } }, null, 2),
   };
 }
+
+/** Setup for connecting an agent to the memory vault (works with or without a workspace). */
+export function memoryCommands(exe: string, vault: string, local = false): { add: string; json: string; briefing: string } {
+  const args = local ? ["--vault", vault, "--trust", "local"] : ["--vault", vault];
+  const shellArgs = `--vault ${q(vault)}${local ? " --trust local" : ""}`;
+  return {
+    add: `claude mcp add paperrock-memory -s user -- ${q(exe)} ${shellArgs}`,
+    json: JSON.stringify({ mcpServers: { "paperrock-memory": { command: exe, args } } }, null, 2),
+    briefing: `${q(exe)} ${shellArgs} --briefing`,
+  };
+}

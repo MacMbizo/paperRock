@@ -73,7 +73,7 @@ export function SyncPanel({ kind, notes, onClose }: { kind: Kind; notes: SyncNot
             <label className="flex items-center gap-2">
               <input type="checkbox" disabled={off} checked={!!ticked[i.note.path] && !off} onChange={(e) => setTicked({ ...ticked, [i.note.path]: e.target.checked })} />
               <span className="font-medium">{i.built.name || i.note.path.split("/").pop()}</span>
-              <span style={{ color: i.status === "invalid" ? "#e5484d" : i.status === "modified-outside" ? "#d9a000" : "var(--fg-dim)" }}>{STATUS_LABEL[i.status]}</span>
+              <span style={{ color: i.status === "invalid" ? "var(--danger)" : i.status === "modified-outside" ? "#d9a000" : "var(--fg-dim)" }}>{STATUS_LABEL[i.status]}</span>
               {ex && (i.status === "update" || i.status === "modified-outside") && (
                 <button className="underline text-xs" style={dim} onClick={() => setOpen(open === i.note.path ? null : i.note.path)}>
                   {open === i.note.path ? "hide changes" : "show changes"}
@@ -81,7 +81,7 @@ export function SyncPanel({ kind, notes, onClose }: { kind: Kind; notes: SyncNot
               )}
             </label>
             {i.built.problems.map((p) => (
-              <div key={p} className="ml-6 text-xs text-red-500">{p}</div>
+              <div key={p} className="ml-6 text-xs text-[var(--danger)]">{p}</div>
             ))}
             {open === i.note.path && ex && (
               <pre className="ml-6 mt-1 max-h-60 overflow-auto rounded p-2 text-xs" style={{ background: "var(--bg)", border: "1px solid var(--border)" }}>
@@ -99,7 +99,7 @@ export function SyncPanel({ kind, notes, onClose }: { kind: Kind; notes: SyncNot
 
       {plan && plan.length > 0 && (
         <div className="mt-2 flex items-center gap-2">
-          <button className="px-3 py-1 rounded text-white disabled:opacity-50" style={{ background: "var(--accent)" }} disabled={busy || chosen.length === 0} onClick={apply}>
+          <button className="px-3 py-1 rounded text-on-accent disabled:opacity-50" style={{ background: "var(--accent)" }} disabled={busy || chosen.length === 0} onClick={apply}>
             Write {chosen.length} file(s)
           </button>
         </div>

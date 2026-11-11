@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import * as ipc from "../lib/ipc";
-import { Appearance } from "./Appearance";
-import { McpInfo } from "./McpInfo";
 import { SemanticSettings } from "./SemanticSettings";
 import { OPENAI_PRESETS, PROVIDER_LABEL, activeModel, presetFor, withModel } from "../lib/providers";
 
@@ -9,7 +7,8 @@ const input = "w-full px-2 py-1 rounded border bg-transparent outline-none text-
 const border = { borderColor: "var(--border)" };
 const dim = { color: "var(--fg-dim)" } as const;
 
-export function AiSettings({ onClose }: { onClose: () => void }) {
+/** The AI provider and semantic-search settings. Both views share one set of unsaved edits, so keep this mounted. */
+export function AiSettings({ view }: { view: "ai" | "search" }) {
   const [s, setS] = useState<ipc.AiSettings | null>(null);
   const [hasKey, setHasKey] = useState(false);
   const [key, setKey] = useState("");
@@ -82,11 +81,11 @@ export function AiSettings({ onClose }: { onClose: () => void }) {
     );
 
   return (
-    <div className="fixed inset-0 flex items-center justify-center z-50" style={{ background: "rgba(0,0,0,0.4)" }} onClick={onClose}>
-      <div className="w-[30rem] max-h-[90vh] overflow-y-auto rounded-lg p-5 border" style={{ background: "var(--bg)", ...border }} onClick={(e) => e.stopPropagation()}>
-        <h2 className="text-lg font-semibold mb-3">Settings</h2>
-        <Appearance />
-        <h3 className="font-semibold mb-2 text-sm">AI provider</h3>
+    <div>
+      {view === "ai" && (
+      <>
+        <h3 className="font-semibold mb-1">AI provider</h3>
+        <p className="text-xs mb-3" style={dim}>Used for summaries, tags, and batch organising. Note text is sent to the selected service when you ask for suggestions.</p>
 
         <label className="text-xs" style={dim}>Provider</label>
         <select className={input + " mb-3"} style={border} value={s.provider} onChange={(e) => setS({ ...s, provider: e.target.value as ipc.AiSettings["provider"] })}>
@@ -133,7 +132,7 @@ export function AiSettings({ onClose }: { onClose: () => void }) {
           </button>
         </div>
         <div className="mb-1">{modelField}</div>
-        {modelsMsg && <p className="text-xs mb-2 text-red-500">{modelsMsg}</p>}
+        {modelsMsg && <p className="text-xs mb-2 text-[var(--danger)]">{modelsMsg}</p>}
         {s.provider !== "ollama" && !hasKey && <p className="text-xs mb-2" style={dim}>Save an API key to load the model list.</p>}
         <div className="mb-3" />
 
@@ -144,18 +143,21 @@ export function AiSettings({ onClose }: { onClose: () => void }) {
             </label>
             <input className={input + " mb-1"} style={border} type="password" placeholder="paste key" value={key} onChange={(e) => setKey(e.target.value)} />
             <p className="text-xs mb-3" style={dim}>
-              Keys are kept by the app backend only (one per service). Note text is sent to the selected service when you request suggestions.
+              Keys are kept by the app backend only (one per service).
             </p>
           </>
         )}
+      </>
+      )}
 
-        <div className="flex items-center gap-2">
-          <button className="px-3 py-1 rounded text-white text-sm" style={{ background: "var(--accent)" }} onClick={save}>Save</button>
-          <button className="px-3 py-1 text-sm" onClick={onClose}>Close</button>
+      {view === "search" && <SemanticSettings s={s} setS={setS} />}
+
+        <div className="flex items-center gap-2 mt-4">
+          <button className="px-3 py-1 rounded text-on-accent text-sm" style={{ background: "var(--accent)" }} onClick={save}>Save</button>
           {s.provider !== "ollama" && hasKey && (
             <button
               className="px-2 py-1 text-sm ml-auto"
-              style={{ color: "#e5484d" }}
+              style={{ color: "var(--danger)" }}
               onClick={async () => {
                 await ipc.setApiKey("", s);
                 setHasKey(await ipc.hasApiKey(s));
@@ -167,9 +169,6 @@ export function AiSettings({ onClose }: { onClose: () => void }) {
           )}
         </div>
         {msg && <p className="text-xs mt-2" style={dim}>{msg}</p>}
-        <SemanticSettings s={s} setS={setS} />
-        <McpInfo />
-      </div>
     </div>
   );
 }

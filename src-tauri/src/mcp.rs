@@ -6,17 +6,66 @@ use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use crate::library;
+use crate::{library, memory, semantic_memory};
 
 pub struct Ctx {
+    /// the notes workspace (empty path when the server runs with a memory vault only)
     pub root: PathBuf,
     pub allow_write: bool,
+    pub has_workspace: bool,
+    /// the memory vault, when one is connected
+    pub vault: Option<PathBuf>,
+    /// the connected client runs a local model, so `local-only` memories may be served to it
+    pub local_client: bool,
+    /// use the user's local Ollama embeddings to improve memory_recall (off in tests)
+    pub semantic: bool,
+}
+
+impl Ctx {
+    pub fn new(root: PathBuf, allow_write: bool) -> Ctx {
+        Ctx { root, allow_write, has_workspace: true, vault: None, local_client: false, semantic: false }
+    }
 }
 
 const SUPPORTED: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
-fn tool_defs(allow_write: bool) -> Value {
-    let mut tools = vec![
+fn memory_tool_defs() -> Vec<Value> {
+    vec![
+        json!({"name": "memory_briefing", "description": "Get the user's memory briefing: preferences, corrections, lessons and project context saved by paperRock. Call this at the start of a session or project, then follow what it says about how this user likes to work.",
+            "inputSchema": {"type": "object", "properties": {"project": {"type": "string", "description": "Project name, to include that project's notes"}}}}),
+        json!({"name": "memory_recall", "description": "Search the user's saved memories for a topic and read the details. Use before making choices the user may have opinions about (style, tools, UI, process).",
+            "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "project": {"type": "string"}}, "required": ["query"]}}),
+        json!({"name": "memory_remember", "description": "Save a durable learning about the user or a project: a preference, a correction they gave, a lesson from a mistake, project context. One fact per memory, with the reason. Never include secrets. Set explicit=true only when the user asked you to remember it. Depending on the user's mode, observed memories may wait in an inbox for their approval.",
+            "inputSchema": {"type": "object", "properties": {
+                "name": {"type": "string", "description": "Short title; reusing a name updates that memory"},
+                "type": {"type": "string", "enum": memory::TYPES},
+                "description": {"type": "string", "description": "One line: what this is and when it applies"},
+                "body": {"type": "string", "description": "The fact, why it matters, and how to apply it"},
+                "scope": {"type": "string", "description": "global (default), project:<name> or domain:<area>"},
+                "trigger": {"type": "string", "description": "For lessons: when this applies, e.g. \"when editing TypeScript\""},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "surface": {"type": "string", "enum": ["always", "digest", "silent"], "description": "always = a watch-out the user wants flagged whenever it changes"},
+                "share": {"type": "string", "enum": ["any", "local-only", "never"]},
+                "explicit": {"type": "boolean", "description": "true only if the user asked you to remember this"},
+                "force": {"type": "boolean", "description": "Save even if a similar memory exists"}},
+                "required": ["name", "type", "description", "body"]}}),
+        json!({"name": "memory_confirm", "description": "Mark a memory as still true (resets its staleness). Use when you relied on it and it held.",
+            "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}),
+        json!({"name": "memory_forget", "description": "Remove a memory that is wrong or no longer true (moved to a recoverable trash).",
+            "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}),
+    ]
+}
+
+fn tool_defs(ctx: &Ctx) -> Value {
+    let allow_write = ctx.allow_write;
+    let mut tools = vec![];
+    if ctx.vault.is_some() {
+        tools.extend(memory_tool_defs());
+    }
+    if !ctx.has_workspace {
+        return Value::Array(tools);
+    }
+    tools.extend(vec![
         json!({"name": "list_notes", "description": "List markdown notes in the workspace (paths relative to the workspace root). Optionally limit to a folder.",
             "inputSchema": {"type": "object", "properties": {"folder": {"type": "string", "description": "Folder path relative to the root"}}}}),
         json!({"name": "read_note", "description": "Read one note (full markdown including YAML frontmatter).",
@@ -25,7 +74,7 @@ fn tool_defs(allow_write: bool) -> Value {
             "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}),
         json!({"name": "get_links", "description": "List the [[wiki link]] targets that a note contains.",
             "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}),
-    ];
+    ]);
     tools.push(json!({"name": "list_library", "description": "List the shared library of agents and skills (name and when to use). Check this when a task might match a reusable skill or agent, then call get_skill or get_agent.",
         "inputSchema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["agents", "skills"]}}}}));
     tools.push(json!({"name": "get_skill", "description": "Get the full instructions of a skill from the library by name. Follow them for the current task.",
@@ -42,6 +91,16 @@ fn tool_defs(allow_write: bool) -> Value {
 /// Unique prompt/resource name per library entry, e.g. `skill-pdf` / `agent-reviewer`.
 fn prompt_name(i: &library::Item) -> String {
     format!("{}-{}", i.kind.trim_end_matches('s'), i.name)
+}
+
+const MEMORY_URI: &str = "paperrock://memory/briefing";
+
+fn library_items(ctx: &Ctx) -> Vec<library::Item> {
+    if ctx.has_workspace {
+        library::scan(&ctx.root)
+    } else {
+        vec![]
+    }
 }
 
 fn resource_uri(i: &library::Item) -> String {
@@ -67,8 +126,81 @@ fn arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     args.get(key).and_then(|v| v.as_str()).ok_or_else(|| format!("missing string argument `{key}`"))
 }
 
+fn opt<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn memory_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<String, String> {
+    match name {
+        "memory_briefing" => Ok(memory::briefing(vault, ctx.local_client, opt(args, "project"), 6000)),
+        "memory_recall" => {
+            let (query, project) = (arg(args, "query")?, opt(args, "project"));
+            // meaning-based ranking when the user's local Ollama is available; keyword recall otherwise
+            let sem = if ctx.semantic {
+                semantic_memory::app_config_dir().and_then(|d| semantic_memory::local_embed_settings(&d)).and_then(|s| {
+                    let cands = memory::recall_candidates(vault, ctx.local_client, project);
+                    semantic_memory::vectors(vault, &s, &cands, query)
+                })
+            } else {
+                None
+            };
+            Ok(memory::recall_with(vault, ctx.local_client, query, project, 6, sem.as_ref()))
+        }
+        "memory_remember" => {
+            let tags = args.get("tags").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            let req = memory::Req {
+                name: arg(args, "name")?.to_string(),
+                description: arg(args, "description")?.to_string(),
+                body: arg(args, "body")?.to_string(),
+                mtype: arg(args, "type")?.to_string(),
+                scope: opt(args, "scope").map(String::from),
+                tags,
+                surface: opt(args, "surface").map(String::from),
+                share: opt(args, "share").map(String::from),
+                confidence: None,
+                explicit: args.get("explicit").and_then(|v| v.as_bool()).unwrap_or(false),
+                origin: "mcp".into(),
+                force: args.get("force").and_then(|v| v.as_bool()).unwrap_or(false),
+                trigger: opt(args, "trigger").map(String::from),
+            };
+            match memory::remember(vault, req)? {
+                memory::Outcome::Saved { slug, updated } => Ok(format!("{} memory \"{slug}\"", if updated { "updated" } else { "saved" })),
+                memory::Outcome::Queued { slug } => Ok(format!("proposed memory \"{slug}\"; it is waiting in the user's inbox for approval and is not active yet")),
+                memory::Outcome::Similar { slug } => Err(format!("a similar memory already exists: \"{slug}\". Reuse its name to update it, or pass force=true to save a separate one")),
+            }
+        }
+        "memory_confirm" => memory::confirm(vault, arg(args, "name")?).map(|s| format!("confirmed \"{s}\"")),
+        "memory_forget" => memory::forget(vault, arg(args, "name")?).map(|s| format!("forgot \"{s}\" (recoverable from the vault's _trash folder)")),
+        _ => Err(format!("unknown tool `{name}`")),
+    }
+}
+
+fn instructions(ctx: &Ctx) -> String {
+    let mut s = String::new();
+    if ctx.vault.is_some() {
+        s.push_str("paperRock keeps the user's persistent memory: preferences, corrections, lessons and project context. \
+            At the start of a session call memory_briefing (pass the project name) and follow it. Before choices the user may have opinions about, call memory_recall. \
+            When the user corrects you, states a preference, or you learn something durable, call memory_remember (explicit=true only if they asked you to remember it). Never store secrets. ");
+    }
+    if ctx.has_workspace {
+        s.push_str("paperRock also holds a shared library of reusable agents and skills plus the user's markdown notes. \
+            When a task may match a reusable skill or agent, call list_library, then get_skill or get_agent and follow what it returns. \
+            Use search_notes and read_note for the user's own notes.");
+    }
+    s.trim().to_string()
+}
+
 pub fn call_tool(ctx: &Ctx, name: &str, args: &Value) -> Value {
     let run = || -> Result<String, String> {
+        if name.starts_with("memory_") {
+            return match &ctx.vault {
+                Some(v) => memory_call(v, ctx, name, args),
+                None => Err("no memory vault is connected (start the server with --vault)".into()),
+            };
+        }
+        if !ctx.has_workspace {
+            return Err(format!("`{name}` needs a workspace; this server was started with a memory vault only"));
+        }
         match name {
             "list_notes" => {
                 let base = match args.get("folder").and_then(|v| v.as_str()).filter(|f| !f.is_empty()) {
@@ -156,26 +288,37 @@ pub fn handle(ctx: &Ctx, msg: &Value) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": {"tools": {}, "prompts": {}, "resources": {}},
                 "serverInfo": {"name": "paperrock", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "paperRock holds a shared library of reusable agents and skills plus the user's markdown notes. \
-                    When a task may match a reusable skill or agent, call list_library, then get_skill or get_agent and follow what it returns. \
-                    Use search_notes and read_note for the user's own notes."
+                "instructions": instructions(ctx)
             }))
         }
         "ping" => reply(json!({})),
-        "tools/list" => reply(json!({"tools": tool_defs(ctx.allow_write)})),
+        "tools/list" => reply(json!({"tools": tool_defs(ctx)})),
         "prompts/list" => {
-            let prompts: Vec<Value> = library::scan(&ctx.root)
+            let mut prompts: Vec<Value> = library_items(ctx)
                 .iter()
                 .map(|i| {
                     json!({"name": prompt_name(i), "title": i.name, "description": i.description,
                         "arguments": [{"name": "task", "description": "What you want done (optional)", "required": false}]})
                 })
                 .collect();
+            if ctx.vault.is_some() {
+                prompts.push(json!({"name": "memory-briefing", "title": "Memory briefing", "description": "What paperRock remembers about the user and this project",
+                    "arguments": [{"name": "project", "description": "Project name (optional)", "required": false}]}));
+                prompts.push(json!({"name": "save-lessons", "title": "Save lessons from this session", "description": "Turn this session's mistakes and corrections into saved lessons with triggers"}));
+            }
             reply(json!({"prompts": prompts}))
         }
         "prompts/get" => {
             let wanted = msg.pointer("/params/name").and_then(|v| v.as_str()).unwrap_or("");
-            let items = library::scan(&ctx.root);
+            if let (Some(_), "save-lessons") = (&ctx.vault, wanted) {
+                return reply(json!({"description": "Save lessons from this session", "messages": [{"role": "user", "content": {"type": "text", "text": memory::lessons_prompt()}}]}));
+            }
+            if let (Some(v), "memory-briefing") = (&ctx.vault, wanted) {
+                let project = msg.pointer("/params/arguments/project").and_then(|p| p.as_str()).filter(|p| !p.is_empty());
+                let text = memory::briefing(v, ctx.local_client, project, 6000);
+                return reply(json!({"description": "Memory briefing", "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}));
+            }
+            let items = library_items(ctx);
             match items.iter().find(|i| prompt_name(i) == wanted) {
                 Some(i) => {
                     let task = msg.pointer("/params/arguments/task").and_then(|v| v.as_str());
@@ -186,15 +329,21 @@ pub fn handle(ctx: &Ctx, msg: &Value) -> Option<Value> {
             }
         }
         "resources/list" => {
-            let resources: Vec<Value> = library::scan(&ctx.root)
+            let mut resources: Vec<Value> = library_items(ctx)
                 .iter()
                 .map(|i| json!({"uri": resource_uri(i), "name": prompt_name(i), "title": i.name, "description": i.description, "mimeType": "text/markdown"}))
                 .collect();
+            if ctx.vault.is_some() {
+                resources.push(json!({"uri": MEMORY_URI, "name": "memory-briefing", "title": "Memory briefing", "description": "What paperRock remembers about the user", "mimeType": "text/markdown"}));
+            }
             reply(json!({"resources": resources}))
         }
         "resources/read" => {
             let uri = msg.pointer("/params/uri").and_then(|v| v.as_str()).unwrap_or("");
-            match library::scan(&ctx.root).iter().find(|i| resource_uri(i) == uri) {
+            if let (Some(v), true) = (&ctx.vault, uri == MEMORY_URI) {
+                return reply(json!({"contents": [{"uri": uri, "mimeType": "text/markdown", "text": memory::briefing(v, ctx.local_client, None, 6000)}]}));
+            }
+            match library_items(ctx).iter().find(|i| resource_uri(i) == uri) {
                 Some(i) => reply(json!({"contents": [{"uri": uri, "mimeType": "text/markdown", "text": library::instructions(i, None)}]})),
                 None => error(-32002, "resource not found"),
             }
@@ -229,19 +378,117 @@ pub fn serve(ctx: &Ctx, input: impl BufRead, mut out: impl Write) -> std::io::Re
     Ok(())
 }
 
+#[derive(Debug, Default, PartialEq)]
+pub struct Cli {
+    pub workspace: Option<String>,
+    pub vault: Option<String>,
+    pub allow_write: bool,
+    pub local: bool,
+    /// print the memory briefing to stdout and exit (for a Claude Code SessionStart hook)
+    pub briefing: bool,
+    pub project: Option<String>,
+    /// run as a Claude Code SessionStart hook: read the hook JSON from stdin, derive the project from its `cwd`,
+    /// print the briefing, and never fail loudly (a broken hook must not get in the way of starting a session)
+    pub hook: bool,
+}
+
+pub fn parse_args(args: &[String]) -> Result<Cli, String> {
+    let mut cli = Cli::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = |flag: &str| it.next().cloned().ok_or_else(|| format!("{flag} needs a value"));
+        match a.as_str() {
+            "--allow-write" => cli.allow_write = true,
+            "--briefing" => cli.briefing = true,
+            "--hook" => {
+                cli.hook = true;
+                cli.briefing = true;
+            }
+            "--vault" => cli.vault = Some(value("--vault")?),
+            "--project" => cli.project = Some(value("--project")?),
+            "--trust" => match value("--trust")?.as_str() {
+                "local" => cli.local = true,
+                "cloud" => cli.local = false,
+                other => return Err(format!("--trust must be local or cloud, not {other}")),
+            },
+            f if f.starts_with("--") => return Err(format!("unknown option {f}")),
+            dir if cli.workspace.is_none() => cli.workspace = Some(dir.to_string()),
+            extra => return Err(format!("unexpected argument {extra}")),
+        }
+    }
+    Ok(cli)
+}
+
+/// The project name for a hook invocation: the folder name of the session's working directory.
+pub fn project_from_hook_input(input: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(input.trim()).ok()?;
+    let cwd = v.get("cwd")?.as_str()?;
+    cwd.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|s| !s.is_empty()).map(String::from)
+}
+
 pub fn run_cli(args: &[String]) -> i32 {
-    let allow_write = args.iter().any(|a| a == "--allow-write");
-    let Some(dir) = args.iter().find(|a| !a.starts_with("--")) else {
-        eprintln!("usage: paperrock-mcp <workspace-folder> [--allow-write]");
-        return 2;
+    const USAGE: &str = "usage: paperrock-mcp [<workspace-folder>] [--vault <memory-folder>] [--allow-write] [--trust local|cloud]\n       paperrock-mcp --vault <memory-folder> --briefing [--project <name>] [--trust local|cloud]";
+    let cli = match parse_args(args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
+            return 2;
+        }
     };
-    let root = Path::new(dir);
-    if !root.is_dir() {
-        eprintln!("not a directory: {dir}");
+    if cli.workspace.is_none() && cli.vault.is_none() {
+        eprintln!("{USAGE}");
         return 2;
     }
-    let ctx = Ctx { root: root.to_path_buf(), allow_write };
-    eprintln!("paperrock-mcp serving {dir} ({})", if allow_write { "read/write" } else { "read-only" });
+    let vault = cli.vault.as_deref().map(PathBuf::from);
+    if let Some(v) = vault.as_ref().filter(|_| !cli.hook) {
+        if !v.join("_vault.yaml").is_file() {
+            eprintln!("not a paperRock memory vault (no _vault.yaml): {}", v.display());
+            return 2;
+        }
+    }
+    if cli.hook {
+        let Some(v) = &vault else { return 0 };
+        if !v.join("_vault.yaml").is_file() {
+            eprintln!("paperrock memory vault not found: {}", v.display());
+            return 0;
+        }
+        let project = cli.project.clone().or_else(|| {
+            let mut input = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut input).ok()?;
+            project_from_hook_input(&input)
+        });
+        print!("{}", memory::briefing(v, cli.local, project.as_deref(), 6000));
+        return 0;
+    }
+    if cli.briefing {
+        let Some(v) = &vault else {
+            eprintln!("--briefing needs --vault\n{USAGE}");
+            return 2;
+        };
+        print!("{}", memory::briefing(v, cli.local, cli.project.as_deref(), 6000));
+        return 0;
+    }
+    let mut ctx = Ctx::new(PathBuf::new(), cli.allow_write);
+    if let Some(dir) = &cli.workspace {
+        let root = Path::new(dir);
+        if !root.is_dir() {
+            eprintln!("not a directory: {dir}");
+            return 2;
+        }
+        ctx.root = root.to_path_buf();
+    } else {
+        ctx.has_workspace = false;
+    }
+    ctx.vault = vault;
+    ctx.local_client = cli.local;
+    ctx.semantic = true;
+    eprintln!(
+        "paperrock-mcp: workspace {}, memory {} ({}, {} client)",
+        cli.workspace.as_deref().unwrap_or("none"),
+        cli.vault.as_deref().unwrap_or("none"),
+        if cli.allow_write { "read/write" } else { "read-only" },
+        if cli.local { "local" } else { "cloud" }
+    );
     match serve(&ctx, std::io::stdin().lock(), std::io::stdout().lock()) {
         Ok(()) => 0,
         Err(e) => {
@@ -262,7 +509,7 @@ mod tests {
         fs::write(d.join("a.md"), "Alpha text with [[Beta]] and [[sub/c|see]]").unwrap();
         fs::write(d.join("sub").join("c.md"), "Gamma needle here").unwrap();
         fs::write(d.join("secret.txt"), "not a note").unwrap();
-        Ctx { root: d, allow_write }
+        Ctx::new(d, allow_write)
     }
 
     fn rpc(ctx: &Ctx, v: Value) -> Value {
@@ -412,5 +659,115 @@ mod tests {
         let r = rpc(&c, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}));
         assert!(r["result"]["capabilities"]["prompts"].is_object() && r["result"]["capabilities"]["resources"].is_object());
         assert!(r["result"]["instructions"].as_str().unwrap().contains("list_library"));
+        assert!(!r["result"]["instructions"].as_str().unwrap().contains("memory_briefing"), "no vault, no memory instructions");
+    }
+
+    fn with_vault(name: &str, mode: &str, local: bool) -> Ctx {
+        let mut c = setup(name, false);
+        let v = c.root.join("vault");
+        memory::init_vault(&v).unwrap();
+        memory::set_mode(&v, mode).unwrap();
+        c.vault = Some(v);
+        c.local_client = local;
+        c
+    }
+
+    fn call(c: &Ctx, name: &str, args: Value) -> Value {
+        rpc(c, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}))
+    }
+
+    #[test]
+    fn memory_tools_save_recall_and_brief_over_rpc() {
+        let c = with_vault("mem", "auto", false);
+        let tools = rpc(&c, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+        let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        for n in ["memory_briefing", "memory_recall", "memory_remember", "memory_confirm", "memory_forget", "read_note"] {
+            assert!(names.contains(&n), "{n} should be listed");
+        }
+
+        let saved = call(&c, "memory_remember", json!({"name": "Dark mode", "type": "preference", "description": "Prefers dark UIs", "body": "Because late-night work.", "tags": ["ui"], "explicit": true}));
+        assert!(tool_text(&saved).contains("saved memory \"dark-mode\""));
+        assert!(tool_text(&call(&c, "memory_briefing", json!({}))).contains("Dark mode"));
+        assert!(tool_text(&call(&c, "memory_recall", json!({"query": "late night"}))).contains("Because late-night work."));
+        assert!(tool_text(&call(&c, "memory_confirm", json!({"name": "dark mode"}))).contains("confirmed"));
+
+        let similar = call(&c, "memory_remember", json!({"name": "Dark mode UI", "type": "preference", "description": "Prefers dark UIs", "body": "dup"}));
+        assert_eq!(similar["result"]["isError"], true);
+        assert!(tool_text(&similar).contains("similar memory already exists"));
+        let secret = call(&c, "memory_remember", json!({"name": "Key", "type": "lesson", "description": "d", "body": "password=hunter2hunter2"}));
+        assert_eq!(secret["result"]["isError"], true);
+        let bad = call(&c, "memory_remember", json!({"name": "x"}));
+        assert_eq!(bad["result"]["isError"], true);
+
+        assert!(tool_text(&call(&c, "memory_forget", json!({"name": "dark mode"}))).contains("forgot"));
+        assert!(tool_text(&call(&c, "memory_briefing", json!({}))).contains("no memories yet"));
+    }
+
+    #[test]
+    fn observed_memories_wait_in_the_inbox_and_cloud_clients_cannot_read_local_only() {
+        let c = with_vault("memtrust", "balanced", false);
+        let queued = call(&c, "memory_remember", json!({"name": "Likes tabs", "type": "preference", "description": "Tabs over spaces", "body": "Seen twice."}));
+        assert!(tool_text(&queued).contains("waiting in the user's inbox"));
+        assert!(tool_text(&call(&c, "memory_briefing", json!({}))).contains("no memories yet"), "proposals are not active");
+
+        call(&c, "memory_remember", json!({"name": "Works late", "type": "profile", "description": "Night owl", "body": "Mentioned it.", "explicit": true}));
+        assert!(!tool_text(&call(&c, "memory_briefing", json!({}))).contains("Works late"));
+        assert!(tool_text(&call(&c, "memory_briefing", json!({}))).contains("1 memories withheld"));
+
+        let mut local = with_vault("memtrust-local", "balanced", true);
+        local.vault = c.vault.clone();
+        assert!(tool_text(&call(&local, "memory_briefing", json!({}))).contains("Works late"));
+    }
+
+    #[test]
+    fn vault_only_server_hides_workspace_tools_and_rejects_them() {
+        let mut c = with_vault("vonly", "auto", false);
+        c.has_workspace = false;
+        let tools = rpc(&c, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+        let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"memory_briefing") && !names.contains(&"read_note") && !names.contains(&"list_library"));
+        assert_eq!(call(&c, "read_note", json!({"path": "a.md"}))["result"]["isError"], true);
+        let prompts = rpc(&c, json!({"jsonrpc":"2.0","id":2,"method":"prompts/list"}));
+        assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 2);
+        let lp = rpc(&c, json!({"jsonrpc":"2.0","id":9,"method":"prompts/get","params":{"name":"save-lessons"}}));
+        assert!(lp["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("trigger"));
+        let p = rpc(&c, json!({"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"memory-briefing"}}));
+        assert!(p["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("memory briefing"));
+        let r = rpc(&c, json!({"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"paperrock://memory/briefing"}}));
+        assert!(r["result"]["contents"][0]["text"].as_str().unwrap().contains("paperRock memory briefing"));
+        let init = rpc(&c, json!({"jsonrpc":"2.0","id":5,"method":"initialize","params":{}}));
+        assert!(init["result"]["instructions"].as_str().unwrap().contains("memory_briefing"));
+    }
+
+    #[test]
+    fn memory_tools_without_a_vault_report_it() {
+        let c = setup("novault", false);
+        assert_eq!(call(&c, "memory_briefing", json!({}))["result"]["isError"], true);
+        let tools = rpc(&c, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+        assert!(!tools["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"].as_str().unwrap().starts_with("memory_")));
+    }
+
+    #[test]
+    fn hook_input_gives_the_project_name() {
+        assert_eq!(project_from_hook_input(r#"{"session_id":"x","cwd":"C:\\Prj\\paperRock","hook_event_name":"SessionStart"}"#).as_deref(), Some("paperRock"));
+        assert_eq!(project_from_hook_input(r#"{"cwd":"/home/me/app/"}"#).as_deref(), Some("app"));
+        assert_eq!(project_from_hook_input("not json"), None);
+        assert_eq!(project_from_hook_input("{}"), None);
+        assert_eq!(project_from_hook_input(r#"{"cwd":"/"}"#), None);
+    }
+
+    #[test]
+    fn command_line_parsing() {
+        let a = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let c = a(&["C:/ws", "--vault", "C:/mem", "--allow-write", "--trust", "local"]).unwrap();
+        assert_eq!((c.workspace.as_deref(), c.vault.as_deref(), c.allow_write, c.local), (Some("C:/ws"), Some("C:/mem"), true, true));
+        let c = a(&["--vault", "C:/mem", "--briefing", "--project", "paperRock"]).unwrap();
+        assert!(c.workspace.is_none() && c.briefing && c.project.as_deref() == Some("paperRock") && !c.local);
+        assert!(a(&["--vault"]).is_err());
+        assert!(a(&["--trust", "maybe"]).is_err());
+        assert!(a(&["--bogus"]).is_err());
+        let h = a(&["--vault", "C:/mem", "--hook"]).unwrap();
+        assert!(h.hook && h.briefing);
+        assert!(a(&["one", "two"]).is_err());
     }
 }
