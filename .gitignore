@@ -29,3 +29,10 @@ src-tauri/target-pkg/
 
 # third-party design skill clone, used locally only (own .git)
 ui-ux-pro-max-skill/
+
+# Added by DocAtlas: keep secrets and build output out of git
+.env
+.env.*
+!.env.example
+*.pem
+*.key
