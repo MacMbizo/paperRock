@@ -1,7 +1,13 @@
 {
   "name": "paperrock",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
+  "description": "Local-first AI memory vault and reusable skills hub over MCP",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MacMbizo/paperRock.git"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",

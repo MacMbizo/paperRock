@@ -29,8 +29,8 @@
     "active": true,
     "targets": ["nsis"],
     "externalBin": ["binaries/paperrock-mcp"],
-    "shortDescription": "Local markdown workspace",
-    "longDescription": "paperRock: a local, Notion-like markdown workspace with typed collections, AI summaries, wiki links and an MCP server for agents.",
+    "shortDescription": "Local-first AI memory vault & skills hub",
+    "longDescription": "paperRock: a local-first, Git-backed central AI memory vault, reusable skills bank, multi-IDE MCP server, and optional markdown notes workspace.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

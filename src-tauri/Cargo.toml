@@ -1,10 +1,10 @@
 [package]
 name = "paperrock"
 version = "0.1.0"
-description = "Local markdown workspace"
-authors = ["you"]
-license = ""
-repository = ""
+description = "Local-first AI memory vault and reusable skills hub over MCP"
+authors = ["MacMbizo"]
+license = "MIT"
+repository = "https://github.com/MacMbizo/paperRock"
 edition = "2024"
 rust-version = "1.90"
 default-run = "paperrock"
