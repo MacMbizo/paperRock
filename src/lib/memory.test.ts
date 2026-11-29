@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Memory, MemoryDigest, MemoryHealth } from "./ipc";
-import { alwaysNotice, attentionCount, groupByType, matchesQuery, parseTags, shareLabel, toEdit } from "./memory";
+import { alwaysNotice, attentionCount, formatOrigin, groupByType, matchesQuery, parseTags, shareLabel, toEdit } from "./memory";
 
 const mem = (over: Partial<Memory>): Memory => ({
   slug: "a", name: "A", description: "d", mtype: "preference", scope: "global", surface: "digest", share: "any", confidence: "medium",
@@ -47,10 +47,15 @@ describe("memory helpers", () => {
     expect(alwaysNotice(digest({ always: ["A", "B", "C", "D", "E"] }))).toContain("and 2 more");
   });
 
-  it("labels sharing plainly", () => {
+  it("labels sharing and agent origins plainly", () => {
     expect(shareLabel("any")).toBe("shareable");
     expect(shareLabel("local-only")).toBe("local only");
     expect(shareLabel("never")).toBe("never shared");
+    expect(formatOrigin("antigravity")).toBe("Antigravity");
+    expect(formatOrigin("claude-code")).toBe("Claude Code");
+    expect(formatOrigin("mcp")).toBe("MCP agent");
+    expect(formatOrigin("custom-ide")).toBe("custom-ide");
+    expect(formatOrigin("")).toBe("");
   });
 });
 

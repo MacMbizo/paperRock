@@ -47,6 +47,7 @@ export function GrowthDraftPanel({ entry, mode, onSaved, onOpenWorkspaceNote, on
   const [description, setDescription] = useState(() => draftWorkspaceArtifact(entry, isStrength ? "agents" : "skills").description);
   const [body, setBody] = useState(() => draftWorkspaceArtifact(entry, isStrength ? "agents" : "skills").body);
   const [collectionDir, setCollectionDir] = useState<string | null>(null);
+  const [createdVaultItem, setCreatedVaultItem] = useState<ipc.LibraryItem | null>(null);
   const [createdPath, setCreatedPath] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -139,6 +140,7 @@ export function GrowthDraftPanel({ entry, mode, onSaved, onOpenWorkspaceNote, on
     setSlug(nextDraft.name);
     setDescription(nextDraft.description);
     setBody(nextDraft.body);
+    setCreatedVaultItem(null);
     setCreatedPath(null);
     setErr("");
   };
@@ -162,6 +164,33 @@ export function GrowthDraftPanel({ entry, mode, onSaved, onOpenWorkspaceNote, on
   const resolvedDir = workspace ? collectionDir : null;
   const targetDir = resolvedDir ?? defaultDir;
   const targetPath = uniquePath(targetDir, cleanSlug || "draft", workspaceFiles.files);
+
+  const createInVault = async () => {
+    if (slugProblem) return setErr(slugProblem);
+    if (!description.trim()) return setErr("Add a short description.");
+    if (!body.trim()) return setErr("Add the markdown body.");
+    setBusy(true);
+    setErr("");
+    try {
+      const saved = await ipc.vaultSkillSave({
+        kind: draftKind,
+        name: cleanSlug,
+        description: description.trim(),
+        body: body.trim(),
+        tools: draftKind === "agents" ? ["Read", "Grep", "Glob"] : [],
+        model: draftKind === "agents" ? "inherit" : "",
+        tags: ["from-growth"],
+        origin: "user",
+      });
+      const prefix = draftKind === "skills" ? "skill" : "agent";
+      await ipc.memoryLinkArtifact(entry.slug, `${prefix}:${saved.name}`, draftKind === "skills" && !isStrength);
+      setCreatedVaultItem(saved);
+    } catch (e) {
+      setErr(friendlyError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const createInWorkspace = async () => {
     if (slugProblem) return setErr(slugProblem);
@@ -206,7 +235,7 @@ export function GrowthDraftPanel({ entry, mode, onSaved, onOpenWorkspaceNote, on
   return (
     <div className="mt-2 rounded border p-3 text-sm" style={{ ...border, background: "var(--bg-side)" }}>
       <div className="flex flex-wrap items-center gap-2 mb-2">
-        <span className="font-medium">Draft workspace artifact</span>
+        <span className="font-medium">Draft reusable {draftKind === "skills" ? "skill" : "agent"}</span>
         <div className="flex gap-1 ml-auto text-xs" role="radiogroup" aria-label="Artifact kind">
           <button
             type="button"
@@ -234,7 +263,31 @@ export function GrowthDraftPanel({ entry, mode, onSaved, onOpenWorkspaceNote, on
         Bridges this entry into a reusable {draftKind === "skills" ? "skill" : "agent"} file without personal reflection prose.
       </p>
       {err && <div className="mb-2 p-2 rounded text-xs error-box">{err}</div>}
-      {createdPath ? (
+      {createdVaultItem ? (
+        <div className="rounded border p-2.5 text-xs mb-1" style={{ ...border, background: "var(--bg)" }}>
+          <div className="font-medium mb-1">
+            Saved <span className="font-mono">{createdVaultItem.path}</span> to your Vault Skills Bank and linked it to this entry.
+          </div>
+          <div className="flex gap-2 mt-2">
+            <button
+              type="button"
+              className="px-3 py-1 rounded text-on-accent text-xs"
+              style={{ background: "var(--accent)" }}
+              onClick={() => void useStore.getState().openMemory("skills")}
+            >
+              Open Skills bank
+            </button>
+            <button
+              type="button"
+              className="px-2 py-1 rounded border text-xs"
+              style={border}
+              onClick={() => onSaved(`Saved ${createdVaultItem.name} to Vault Skills Bank.`)}
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      ) : createdPath ? (
         <div className="rounded border p-2.5 text-xs mb-1" style={{ ...border, background: "var(--bg)" }}>
           <div className="font-medium mb-1">Created <span className="font-mono">{createdPath}</span> and linked it to this entry.</div>
           <div className="flex gap-2 mt-2">
@@ -269,47 +322,44 @@ export function GrowthDraftPanel({ entry, mode, onSaved, onOpenWorkspaceNote, on
           <label className="block text-xs mt-2" style={dim}>Markdown body
             <textarea className={field} style={border} rows={7} value={body} onChange={(e) => setBody(e.target.value)} />
           </label>
-          {workspace ? (
-            <p className="text-xs mt-2" style={dim}>
-              {resolvedDir
-                ? <>Target: <span className="font-mono">{targetPath}</span></>
-                : <>No {draftKind} collection found yet — will create <span className="font-mono">{targetDir}/_schema.yaml</span> and <span className="font-mono">{targetPath}</span>.</>}
-            </p>
-          ) : (
-            <p className="text-xs mt-2" style={dim}>
-              No notes workspace is open. You can open a workspace folder or save this as a standalone <code>.md</code> file.
-            </p>
-          )}
+          <p className="text-xs mt-2" style={dim}>
+            Saves to <span className="font-mono">{draftKind === "skills" ? `skills/${cleanSlug || "draft"}/SKILL.md` : `agents/${cleanSlug || "draft"}.md`}</span> in your vault so every MCP client can load it.
+            {workspace && (
+              <>
+                {" "}Or save into workspace:{" "}
+                <span className="font-mono">{resolvedDir ? targetPath : `${targetDir}/...`}</span>
+              </>
+            )}
+          </p>
           <div className="flex flex-wrap gap-2 mt-3">
+            <button
+              type="button"
+              className="px-3 py-1 rounded text-on-accent text-sm disabled:opacity-50"
+              style={{ background: "var(--accent)" }}
+              disabled={busy}
+              onClick={createInVault}
+            >
+              {busy ? "Saving…" : "Save to Vault Skills Bank"}
+            </button>
             {workspace ? (
               <button
                 type="button"
-                className="px-3 py-1 rounded text-on-accent text-sm disabled:opacity-50"
-                style={{ background: "var(--accent)" }}
+                className="px-3 py-1 rounded border text-sm disabled:opacity-50"
+                style={border}
                 disabled={busy}
                 onClick={createInWorkspace}
               >
-                {busy ? "Creating…" : "Create in workspace"}
+                Save in workspace
               </button>
             ) : (
-              <>
-                <button
-                  type="button"
-                  className="px-3 py-1 rounded text-on-accent text-sm"
-                  style={{ background: "var(--accent)" }}
-                  onClick={saveStandalone}
-                >
-                  Save as .md file…
-                </button>
-                <button
-                  type="button"
-                  className="px-3 py-1 rounded border text-sm"
-                  style={border}
-                  onClick={() => void useStore.getState().chooseWorkspace()}
-                >
-                  Open workspace folder…
-                </button>
-              </>
+              <button
+                type="button"
+                className="px-3 py-1 rounded border text-sm"
+                style={border}
+                onClick={saveStandalone}
+              >
+                Export .md file…
+              </button>
             )}
             <button type="button" className="px-3 py-1 text-sm ml-auto" onClick={onClose}>Cancel</button>
           </div>

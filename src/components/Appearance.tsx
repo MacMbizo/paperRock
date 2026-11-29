@@ -1,11 +1,14 @@
 import { useState } from "react";
 import { ACCENTS, MODES, STYLES, applyTheme, loadTheme, saveTheme, type Theme } from "../lib/theme";
+import { useStore } from "../store";
 
 const dim = { color: "var(--fg-dim)" } as const;
 
 /** Visual style, color mode, and optional accent override. Applies immediately and persists locally. */
 export function Appearance() {
   const [theme, setTheme] = useState<Theme>(loadTheme);
+  const notesEnabled = useStore((s) => s.notesEnabled);
+  const setNotesEnabled = useStore((s) => s.setNotesEnabled);
   const set = (t: Theme) => {
     setTheme(t);
     applyTheme(t);
@@ -122,6 +125,24 @@ export function Appearance() {
             })}
           </div>
         </div>
+      </div>
+
+      <div className="space-y-2 pt-3 border-t" style={{ borderColor: "var(--border)" }}>
+        <div className="text-xs font-medium" style={dim}>Workspace mode</div>
+        <label className="flex items-start gap-2.5 text-sm cursor-pointer">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={notesEnabled}
+            onChange={(e) => setNotesEnabled(e.target.checked)}
+          />
+          <span>
+            <span className="block font-medium text-sm">Show Notes workspace</span>
+            <span className="block text-xs mt-0.5" style={dim}>
+              Off by default — paperRock opens directly into your Memory &amp; Skills Hub. Turn on if you also want to browse a local folder of markdown notes.
+            </span>
+          </span>
+        </label>
       </div>
     </div>
   );

@@ -19,12 +19,28 @@ pub struct Ctx {
     pub local_client: bool,
     /// use the user's local Ollama embeddings to improve memory_recall (off in tests)
     pub semantic: bool,
+    /// MCP clientInfo.name captured during `initialize`, used for automatic origin attribution
+    pub client_name: std::sync::Mutex<String>,
 }
 
 impl Ctx {
     pub fn new(root: PathBuf, allow_write: bool) -> Ctx {
-        Ctx { root, allow_write, has_workspace: true, vault: None, local_client: false, semantic: false }
+        Ctx {
+            root,
+            allow_write,
+            has_workspace: true,
+            vault: None,
+            local_client: false,
+            semantic: false,
+            client_name: std::sync::Mutex::new(String::new()),
+        }
     }
+}
+
+fn client_origin(ctx: &Ctx) -> String {
+    let guard = ctx.client_name.lock().unwrap();
+    let s = guard.trim();
+    if s.is_empty() { "mcp".into() } else { s.to_string() }
 }
 
 const SUPPORTED: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -62,6 +78,14 @@ fn tool_defs(ctx: &Ctx) -> Value {
     if ctx.vault.is_some() {
         tools.extend(memory_tool_defs());
     }
+    if ctx.vault.is_some() || ctx.has_workspace {
+        tools.push(json!({"name": "list_library", "description": "List the shared library of agents and skills (name and when to use). Check this when a task might match a reusable skill or agent, then call get_skill or get_agent.",
+            "inputSchema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["agents", "skills"]}}}}));
+        tools.push(json!({"name": "get_skill", "description": "Get the full instructions of a skill from the library by name. Follow them for the current task.",
+            "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "task": {"type": "string", "description": "Optional task to append"}}, "required": ["name"]}}));
+        tools.push(json!({"name": "get_agent", "description": "Get an agent definition (role prompt, preferred tools and model) from the library by name.",
+            "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "task": {"type": "string", "description": "Optional task to append"}}, "required": ["name"]}}));
+    }
     if !ctx.has_workspace {
         return Value::Array(tools);
     }
@@ -75,12 +99,6 @@ fn tool_defs(ctx: &Ctx) -> Value {
         json!({"name": "get_links", "description": "List the [[wiki link]] targets that a note contains.",
             "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}),
     ]);
-    tools.push(json!({"name": "list_library", "description": "List the shared library of agents and skills (name and when to use). Check this when a task might match a reusable skill or agent, then call get_skill or get_agent.",
-        "inputSchema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["agents", "skills"]}}}}));
-    tools.push(json!({"name": "get_skill", "description": "Get the full instructions of a skill from the library by name. Follow them for the current task.",
-        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "task": {"type": "string", "description": "Optional task to append"}}, "required": ["name"]}}));
-    tools.push(json!({"name": "get_agent", "description": "Get an agent definition (role prompt, preferred tools and model) from the library by name.",
-        "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "task": {"type": "string", "description": "Optional task to append"}}, "required": ["name"]}}));
     if allow_write {
         tools.push(json!({"name": "write_note", "description": "Create or overwrite a note with the given full markdown content. Parent folders are created.",
             "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "Must end in .md"}, "content": {"type": "string"}}, "required": ["path", "content"]}}));
@@ -96,11 +114,7 @@ fn prompt_name(i: &library::Item) -> String {
 const MEMORY_URI: &str = "paperrock://memory/briefing";
 
 fn library_items(ctx: &Ctx) -> Vec<library::Item> {
-    if ctx.has_workspace {
-        library::scan(&ctx.root)
-    } else {
-        vec![]
-    }
+    library::scan_combined(ctx.vault.as_deref(), if ctx.has_workspace { Some(&ctx.root) } else { None })
 }
 
 fn resource_uri(i: &library::Item) -> String {
@@ -159,7 +173,7 @@ fn memory_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<Stri
                 share: opt(args, "share").map(String::from),
                 confidence: None,
                 explicit: args.get("explicit").and_then(|v| v.as_bool()).unwrap_or(false),
-                origin: "mcp".into(),
+                origin: client_origin(ctx),
                 force: args.get("force").and_then(|v| v.as_bool()).unwrap_or(false),
                 trigger: opt(args, "trigger").map(String::from),
             };
@@ -178,14 +192,17 @@ fn memory_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<Stri
 fn instructions(ctx: &Ctx) -> String {
     let mut s = String::new();
     if ctx.vault.is_some() {
-        s.push_str("paperRock keeps the user's persistent memory: preferences, corrections, lessons and project context. \
-            At the start of a session call memory_briefing (pass the project name) and follow it. Before choices the user may have opinions about, call memory_recall. \
-            When the user corrects you, states a preference, or you learn something durable, call memory_remember (explicit=true only if they asked you to remember it). Never store secrets. ");
+        s.push_str("paperRock keeps the user's central memory and skills bank: decisions, preferences, corrections, lessons, project context, and reusable skills/agents. \
+            At the start of a session call memory_briefing (pass the project name) and follow it. Before architectural or UI choices, call memory_recall. \
+            Check list_library and call get_skill or get_agent when a task matches a reusable skill or agent. \
+            When the user corrects you, states a preference, makes a decision, or you learn something durable, call memory_remember (explicit=true only if they asked you to remember it). Never store secrets. ");
     }
     if ctx.has_workspace {
-        s.push_str("paperRock also holds a shared library of reusable agents and skills plus the user's markdown notes. \
-            When a task may match a reusable skill or agent, call list_library, then get_skill or get_agent and follow what it returns. \
-            Use search_notes and read_note for the user's own notes.");
+        s.push_str("paperRock also exposes the user's markdown notes workspace via search_notes and read_note");
+        if ctx.vault.is_none() {
+            s.push_str(", and any workspace skills/agents via list_library, get_skill, and get_agent");
+        }
+        s.push('.');
     }
     s.trim().to_string()
 }
@@ -197,6 +214,37 @@ pub fn call_tool(ctx: &Ctx, name: &str, args: &Value) -> Value {
                 Some(v) => memory_call(v, ctx, name, args),
                 None => Err("no memory vault is connected (start the server with --vault)".into()),
             };
+        }
+        match name {
+            "list_library" => {
+                if ctx.vault.is_none() && !ctx.has_workspace {
+                    return Err("neither a memory vault nor a workspace is connected".into());
+                }
+                let kind = args.get("kind").and_then(|v| v.as_str());
+                let items = library_items(ctx);
+                let lines: Vec<String> = items
+                    .iter()
+                    .filter(|i| kind.is_none_or(|k| k == i.kind))
+                    .map(|i| format!("{} {} - {}", if i.kind == "skills" { "skill" } else { "agent" }, i.name, i.description))
+                    .collect();
+                return Ok(if lines.is_empty() { "(the library is empty)".into() } else { lines.join("\n") });
+            }
+            "get_skill" | "get_agent" => {
+                if ctx.vault.is_none() && !ctx.has_workspace {
+                    return Err("neither a memory vault nor a workspace is connected".into());
+                }
+                let kind = if name == "get_skill" { "skills" } else { "agents" };
+                let wanted = arg(args, "name")?;
+                let items = library_items(ctx);
+                return match library::find(&items, kind, wanted) {
+                    Some(i) => Ok(library::instructions(i, args.get("task").and_then(|v| v.as_str()))),
+                    None => {
+                        let avail: Vec<&str> = items.iter().filter(|i| i.kind == kind).map(|i| i.name.as_str()).collect();
+                        Err(format!("no {} named \"{wanted}\" (available: {})", kind.trim_end_matches('s'), if avail.is_empty() { "none".into() } else { avail.join(", ") }))
+                    }
+                };
+            }
+            _ => {}
         }
         if !ctx.has_workspace {
             return Err(format!("`{name}` needs a workspace; this server was started with a memory vault only"));
@@ -226,28 +274,6 @@ pub fn call_tool(ctx: &Ctx, name: &str, args: &Value) -> Value {
                 let t = fs::read_to_string(note_path(ctx, arg(args, "path")?)?).map_err(|e| e.to_string())?;
                 let l = crate::extract_links(&t);
                 Ok(if l.is_empty() { "(no links)".into() } else { l.join("\n") })
-            }
-            "list_library" => {
-                let kind = args.get("kind").and_then(|v| v.as_str());
-                let items = library::scan(&ctx.root);
-                let lines: Vec<String> = items
-                    .iter()
-                    .filter(|i| kind.is_none_or(|k| k == i.kind))
-                    .map(|i| format!("{} {} - {}", if i.kind == "skills" { "skill" } else { "agent" }, i.name, i.description))
-                    .collect();
-                Ok(if lines.is_empty() { "(the library is empty)".into() } else { lines.join("\n") })
-            }
-            "get_skill" | "get_agent" => {
-                let kind = if name == "get_skill" { "skills" } else { "agents" };
-                let wanted = arg(args, "name")?;
-                let items = library::scan(&ctx.root);
-                match library::find(&items, kind, wanted) {
-                    Some(i) => Ok(library::instructions(i, args.get("task").and_then(|v| v.as_str()))),
-                    None => {
-                        let avail: Vec<&str> = items.iter().filter(|i| i.kind == kind).map(|i| i.name.as_str()).collect();
-                        Err(format!("no {} named \"{wanted}\" (available: {})", kind.trim_end_matches('s'), if avail.is_empty() { "none".into() } else { avail.join(", ") }))
-                    }
-                }
             }
             "write_note" if ctx.allow_write => {
                 let path = note_path(ctx, arg(args, "path")?)?;
@@ -282,6 +308,12 @@ pub fn handle(ctx: &Ctx, msg: &Value) -> Option<Value> {
     }
     match method {
         "initialize" => {
+            if let Some(cname) = msg.pointer("/params/clientInfo/name").and_then(|v| v.as_str()) {
+                let clean: String = cname.trim().chars().take(48).collect();
+                if !clean.is_empty() {
+                    *ctx.client_name.lock().unwrap() = clean;
+                }
+            }
             let asked = msg.pointer("/params/protocolVersion").and_then(|v| v.as_str()).unwrap_or("");
             let version = if SUPPORTED.contains(&asked) { asked } else { SUPPORTED[0] };
             reply(json!({
@@ -856,23 +888,61 @@ mod tests {
     }
 
     #[test]
-    fn vault_only_server_hides_workspace_tools_and_rejects_them() {
+    fn vault_only_server_hides_notes_tools_and_serves_vault_skills_with_client_attribution() {
         let mut c = with_vault("vonly", "auto", false);
         c.has_workspace = false;
+        let vault = c.vault.clone().unwrap();
+        library::save_vault_item(
+            &vault,
+            "skills",
+            "pwa-offline",
+            "Offline-first caching strategy",
+            "Register a service worker and stale-while-revalidate cache.",
+            &[],
+            "",
+            &["pwa".into()],
+            "user",
+        )
+        .unwrap();
+
+        let init = rpc(
+            &c,
+            json!({"jsonrpc":"2.0","id":5,"method":"initialize","params":{"clientInfo":{"name":"antigravity"}}}),
+        );
+        assert!(init["result"]["instructions"].as_str().unwrap().contains("memory_briefing"));
+        assert!(init["result"]["instructions"].as_str().unwrap().contains("list_library"));
+
         let tools = rpc(&c, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
         let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert!(names.contains(&"memory_briefing") && !names.contains(&"read_note") && !names.contains(&"list_library"));
+        assert!(names.contains(&"memory_briefing") && names.contains(&"list_library") && names.contains(&"get_skill") && !names.contains(&"read_note"));
         assert_eq!(call(&c, "read_note", json!({"path": "a.md"}))["result"]["isError"], true);
+
+        assert_eq!(tool_text_of(&c, "list_library", json!({})), "skill pwa-offline - Offline-first caching strategy");
+        assert!(tool_text_of(&c, "get_skill", json!({"name":"pwa-offline"})).contains("stale-while-revalidate"));
+
         let prompts = rpc(&c, json!({"jsonrpc":"2.0","id":2,"method":"prompts/list"}));
-        assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 2);
+        let prompt_names: Vec<&str> = prompts["result"]["prompts"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+        assert!(prompt_names.contains(&"skill-pwa-offline") && prompt_names.contains(&"memory-briefing") && prompt_names.contains(&"save-lessons"));
+
+        let res = rpc(&c, json!({"jsonrpc":"2.0","id":6,"method":"resources/list"}));
+        let uris: Vec<&str> = res["result"]["resources"].as_array().unwrap().iter().map(|r| r["uri"].as_str().unwrap()).collect();
+        assert!(uris.contains(&"paperrock://skills/pwa-offline") && uris.contains(&"paperrock://memory/briefing"));
+
+        // clientInfo.name is automatically stamped as origin
+        call(
+            &c,
+            "memory_remember",
+            json!({"name": "Prefer tokens", "type": "decision", "description": "Use CSS tokens", "body": "Consistency across themes.", "explicit": true}),
+        );
+        let saved = memory::scan(&vault).into_iter().find(|m| m.slug == "prefer-tokens").unwrap();
+        assert_eq!(saved.origin, "antigravity");
+
         let lp = rpc(&c, json!({"jsonrpc":"2.0","id":9,"method":"prompts/get","params":{"name":"save-lessons"}}));
         assert!(lp["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("trigger"));
         let p = rpc(&c, json!({"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"memory-briefing"}}));
         assert!(p["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("memory briefing"));
         let r = rpc(&c, json!({"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"paperrock://memory/briefing"}}));
         assert!(r["result"]["contents"][0]["text"].as_str().unwrap().contains("paperRock memory briefing"));
-        let init = rpc(&c, json!({"jsonrpc":"2.0","id":5,"method":"initialize","params":{}}));
-        assert!(init["result"]["instructions"].as_str().unwrap().contains("memory_briefing"));
     }
 
     #[test]

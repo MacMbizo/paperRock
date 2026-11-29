@@ -1137,6 +1137,48 @@ fn memory_nudge_feedback(app: tauri::AppHandle, id: String, action: String) -> R
     nudge::record_feedback(&vault_of(&app)?, &id, &action)
 }
 
+// ---- vault skills & agents library -------------------------------------------------
+
+#[tauri::command]
+fn vault_library_list(app: tauri::AppHandle, ws: State<Workspace>) -> Result<Vec<library::Item>, String> {
+    let vault = vault_of(&app).ok();
+    let workspace = ws.0.lock().unwrap().clone();
+    if vault.is_none() && workspace.is_none() {
+        return Ok(vec![]);
+    }
+    Ok(library::scan_combined(vault.as_deref(), workspace.as_deref()))
+}
+
+#[tauri::command]
+fn vault_skill_save(
+    app: tauri::AppHandle,
+    kind: String,
+    name: String,
+    description: String,
+    body: String,
+    tools: Vec<String>,
+    model: String,
+    tags: Vec<String>,
+    origin: Option<String>,
+) -> Result<library::Item, String> {
+    library::save_vault_item(
+        &vault_of(&app)?,
+        &kind,
+        &name,
+        &description,
+        &body,
+        &tools,
+        &model,
+        &tags,
+        origin.as_deref().unwrap_or("user"),
+    )
+}
+
+#[tauri::command]
+fn vault_skill_delete(app: tauri::AppHandle, kind: String, name: String) -> Result<(), String> {
+    library::delete_vault_item(&vault_of(&app)?, &kind, &name)
+}
+
 // ---- projects and creating memories ------------------------------------------------
 
 #[tauri::command]
@@ -1688,6 +1730,9 @@ pub fn run() {
             memory_test_nudge,
             memory_nudge_activity,
             memory_nudge_feedback,
+            vault_library_list,
+            vault_skill_save,
+            vault_skill_delete,
             export_write,
             import_read,
             save_asset,

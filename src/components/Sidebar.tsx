@@ -260,15 +260,116 @@ export function Sidebar({ width }: { width: number }) {
     openPalette,
     toggleSidebar,
     memoryDigest,
+    notesEnabled,
+    setNotesEnabled,
   } = useStore();
   const attention = attentionCount(memoryDigest);
   const growthAttention = memoryDigest ? (memoryDigest.growth_due ? 1 : 0) + (memoryDigest.focus_due ?? 0) : 0;
+  const effectiveMemoryTab =
+    memoryTab ??
+    (memoryDigest
+      ? memoryDigest.inbox > 0
+        ? "inbox"
+        : memoryDigest.new.length + memoryDigest.updated.length > 0
+          ? "changes"
+          : "all"
+      : "inbox");
   const [picking, setPicking] = useState(false);
   const [wsOpen, setWsOpen] = useState(false);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const wsRef = useDismiss(wsOpen, () => setWsOpen(false));
   const pickRef = useDismiss(picking, () => setPicking(false));
   const allDirs = collectDirs(tree);
+
+  if (!notesEnabled) {
+    const hubItems: { id: NonNullable<typeof memoryTab>; label: string; icon: React.ComponentProps<typeof Icon>["name"]; badge?: number; warn?: boolean }[] = [
+      { id: "inbox", label: "Inbox", icon: "memory", badge: memoryDigest?.inbox },
+      { id: "decisions", label: "Decisions", icon: "check" },
+      { id: "all", label: "All memories", icon: "list" },
+      { id: "skills", label: "Skills bank", icon: "code" },
+      { id: "projects", label: "Projects", icon: "table" },
+      { id: "growth", label: "Growth & nudges", icon: "sparkles", badge: growthAttention, warn: true },
+      { id: "health", label: "Health", icon: "refresh" },
+    ];
+    return (
+      <aside
+        className="shrink-0 flex flex-col border-r"
+        style={{ width, background: "var(--bg-side)", borderColor: "var(--border)" }}
+      >
+        <div className="px-3 pt-3 pb-2 flex items-center gap-2">
+          <span
+            className="w-6 h-6 rounded-md shrink-0 inline-flex items-center justify-center text-xs font-bold text-on-accent"
+            style={{ background: "var(--accent)" }}
+            aria-hidden="true"
+          >
+            pR
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="font-semibold text-sm leading-tight truncate">paperRock</div>
+            <div className="text-[11px] leading-tight truncate" style={{ color: "var(--fg-dim)" }}>Memory &amp; Skills</div>
+          </div>
+          <IconButton icon="settings" size={15} label="Settings (Ctrl+,)" onClick={() => setAiSettingsOpen(true)} />
+          <IconButton icon="panelLeft" size={15} label="Hide sidebar (Ctrl+\)" onClick={toggleSidebar} />
+        </div>
+
+        <div className="px-2.5 pb-2.5">
+          <button
+            type="button"
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs hover:bg-[var(--bg-hover)]"
+            style={{ borderColor: "var(--border)", background: "var(--bg-surface)", color: "var(--fg-dim)" }}
+            onClick={() => openPalette("memory")}
+          >
+            <Icon name="search" size={13} />
+            <span className="flex-1 text-left">Search vault or command…</span>
+            <kbd className="text-[10px] px-1.5 py-0.5 rounded font-sans" style={{ background: "var(--bg-hover)" }}>Ctrl+K</kbd>
+          </button>
+        </div>
+
+        <nav aria-label="Memory and Skills Hub" className="flex-1 overflow-y-auto px-2 space-y-0.5 text-sm">
+          <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--fg-dim)" }}>
+            Vault Hub
+          </div>
+          {hubItems.map((item) => {
+            const active = effectiveMemoryTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[var(--bg-hover)]"
+                style={{
+                  background: active ? "var(--accent-soft)" : undefined,
+                  color: active ? "var(--accent)" : undefined,
+                  fontWeight: active ? 600 : 400,
+                }}
+                onClick={() => void openMemory(item.id)}
+              >
+                <span style={{ color: active ? "var(--accent)" : "var(--fg-dim)" }}>
+                  <Icon name={item.icon} size={14} />
+                </span>
+                <span className="flex-1 truncate">{item.label}</span>
+                {item.badge ? (
+                  <span
+                    className="min-w-4 text-[10px] leading-4 text-center px-1.5 rounded-full"
+                    style={item.warn ? { background: "var(--warn)", color: "var(--on-warn)" } : { background: "var(--accent)", color: "var(--on-accent)" }}
+                  >
+                    {item.badge}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-2.5 border-t" style={{ borderColor: "var(--border)" }}>
+          <label className="flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs cursor-pointer hover:bg-[var(--bg-hover)]">
+            <input type="checkbox" checked={notesEnabled} onChange={(e) => setNotesEnabled(e.target.checked)} />
+            <span className="flex-1 truncate">Notes workspace</span>
+            <span className="text-[10px]" style={{ color: "var(--fg-dim)" }}>Optional</span>
+          </label>
+        </div>
+      </aside>
+    );
+  }
 
   return (
     <aside
@@ -443,13 +544,13 @@ export function Sidebar({ width }: { width: number }) {
               type="button"
               className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-[var(--bg-hover)]"
               style={{
-                background: memoryOpen && memoryTab !== "growth" ? "var(--accent-soft)" : undefined,
-                color: memoryOpen && memoryTab !== "growth" ? "var(--accent)" : undefined,
-                fontWeight: memoryOpen && memoryTab !== "growth" ? 600 : 400,
+                background: memoryOpen && memoryTab !== "growth" && memoryTab !== "skills" ? "var(--accent-soft)" : undefined,
+                color: memoryOpen && memoryTab !== "growth" && memoryTab !== "skills" ? "var(--accent)" : undefined,
+                fontWeight: memoryOpen && memoryTab !== "growth" && memoryTab !== "skills" ? 600 : 400,
               }}
               onClick={() => void openMemory()}
             >
-              <span style={{ color: memoryOpen && memoryTab !== "growth" ? "var(--accent)" : "var(--fg-dim)" }}><Icon name="memory" size={14} /></span>
+              <span style={{ color: memoryOpen && memoryTab !== "growth" && memoryTab !== "skills" ? "var(--accent)" : "var(--fg-dim)" }}><Icon name="memory" size={14} /></span>
               <span className="flex-1 truncate">Agent memory</span>
               {attention > 0 && (
                 <span className="min-w-4 text-[10px] leading-4 text-center px-1.5 rounded-full text-on-accent" style={{ background: "var(--accent)" }}>
@@ -475,6 +576,19 @@ export function Sidebar({ width }: { width: number }) {
                 </span>
               )}
             </button>
+            <button
+              type="button"
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-[var(--bg-hover)]"
+              style={{
+                background: memoryOpen && memoryTab === "skills" ? "var(--accent-soft)" : undefined,
+                color: memoryOpen && memoryTab === "skills" ? "var(--accent)" : undefined,
+                fontWeight: memoryOpen && memoryTab === "skills" ? 600 : 400,
+              }}
+              onClick={() => void openMemory("skills")}
+            >
+              <span style={{ color: memoryOpen && memoryTab === "skills" ? "var(--accent)" : "var(--fg-dim)" }}><Icon name="code" size={14} /></span>
+              <span className="flex-1 truncate">Skills bank</span>
+            </button>
           </>
         )}
         <button
@@ -497,6 +611,14 @@ export function Sidebar({ width }: { width: number }) {
           <Node key={n.path} node={n} depth={0} allDirs={allDirs} menuFor={menuFor} setMenuFor={setMenuFor} />
         ))}
       </nav>
+
+      <div className="p-2.5 border-t" style={{ borderColor: "var(--border)" }}>
+        <label className="flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs cursor-pointer hover:bg-[var(--bg-hover)]">
+          <input type="checkbox" checked={notesEnabled} onChange={(e) => setNotesEnabled(e.target.checked)} />
+          <span className="flex-1 truncate">Notes workspace</span>
+          <span className="text-[10px]" style={{ color: "var(--fg-dim)" }}>Optional</span>
+        </label>
+      </div>
     </aside>
   );
 }

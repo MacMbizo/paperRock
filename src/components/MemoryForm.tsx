@@ -54,8 +54,16 @@ export function MemoryForm({ scope = "global", type = "preference", initial, hea
       <label className="block text-xs mt-2" style={dim}>One-line description
         <input className={field} style={border} value={f.description} onChange={(e) => set({ description: e.target.value })} />
       </label>
-      <label className="block text-xs mt-2" style={dim}>Details (the fact, why it matters, how to apply it)
-        <textarea className={field} style={border} rows={4} value={f.body} onChange={(e) => set({ body: e.target.value })} />
+      <label className="block text-xs mt-2" style={dim}>
+        {f.type === "decision" ? "Decision details" : "Details (the fact, why it matters, how to apply it)"}
+        <textarea
+          className={field}
+          style={border}
+          rows={4}
+          placeholder={f.type === "decision" ? "Context, choice made, rationale, and alternatives rejected" : undefined}
+          value={f.body}
+          onChange={(e) => set({ body: e.target.value })}
+        />
       </label>
       {f.type === "lesson" && (
         <label className="block text-xs mt-2" style={dim}>When does this apply? (trigger)

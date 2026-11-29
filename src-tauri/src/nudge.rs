@@ -311,12 +311,9 @@ fn semantic_scores(vault: &Path, cands: &[memory::Memory], prompt: &str) -> Hash
     out
 }
 
-fn match_workspace_skills(workspace: &Path, prompt_lower: &str, prompt_tokens: &HashSet<String>) -> Vec<Match> {
-    if !workspace.is_dir() {
-        return vec![];
-    }
+fn match_library_skills(vault: &Path, workspace: Option<&Path>, prompt_lower: &str, prompt_tokens: &HashSet<String>) -> Vec<Match> {
     let mut out = vec![];
-    for item in library::scan(workspace) {
+    for item in library::scan_combined(Some(vault), workspace.filter(|w| w.is_dir())) {
         let name_lower = item.name.replace(['-', '_'], " ").to_lowercase();
         let raw_name_words: Vec<String> = words_all(&item.name)
             .into_iter()
@@ -341,12 +338,13 @@ fn match_workspace_skills(workspace: &Path, prompt_lower: &str, prompt_tokens: &
         };
         if let Some(sc) = score {
             let kind_label = if item.kind == "skills" { "skill" } else { "agent" };
+            let where_label = if item.source == "vault" { "Vault" } else { "Workspace" };
             out.push(Match {
                 id: format!("skill:{}", item.name),
                 source: "skill".into(),
                 name: item.name.clone(),
                 mode: "whisper".into(),
-                cue: format!("Workspace {kind_label} `{}` may help: {}", item.name, memory::clip(&item.description, 140)),
+                cue: format!("{where_label} {kind_label} `{}` may help: {}", item.name, memory::clip(&item.description, 140)),
                 matched_by: format!("skill: {}", item.name),
                 score: sc,
             });
@@ -452,9 +450,7 @@ pub fn match_prompt_candidates(
         }
     }
 
-    if let Some(ws) = workspace {
-        llm.extend(match_workspace_skills(ws, &prompt_lower, &prompt_tokens));
-    }
+    llm.extend(match_library_skills(vault, workspace, &prompt_lower, &prompt_tokens));
 
     (llm, priv_list)
 }

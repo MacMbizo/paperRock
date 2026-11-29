@@ -12,7 +12,7 @@ import { dailyNotePath, dailyNoteTemplate } from "./lib/daily";
 import type { PaletteMode } from "./lib/commands";
 import { clampSidebarWidth, clampSplitRatio, loadLayout, saveLayout } from "./lib/layout";
 
-export type MemoryTab = "inbox" | "changes" | "projects" | "growth" | "health" | "all";
+export type MemoryTab = "inbox" | "changes" | "decisions" | "all" | "skills" | "projects" | "growth" | "health";
 
 export interface ToastItem {
   id: number;
@@ -57,6 +57,7 @@ interface State {
   sidebarOpen: boolean;
   sidebarWidth: number;
   splitRatio: number;
+  notesEnabled: boolean;
   data: Record<string, unknown>;
   body: string;
   /** bumps whenever a note is loaded, so the editor can reset its content */
@@ -95,6 +96,7 @@ interface State {
   toggleSidebar: () => void;
   setSidebarWidth: (px: number) => void;
   setSplitRatio: (ratio: number) => void;
+  setNotesEnabled: (enabled: boolean) => void;
   /** open Settings straight on a section, e.g. "memory" */
   openSettings: (section: string) => void;
   /** reload the memory digest; with `announce`, flag changed watch-outs in a toast */
@@ -207,8 +209,8 @@ export const useStore = create<State>((set, get) => {
 
   const initialLayout = loadLayout();
   const persistLayout = () => {
-    const { sidebarOpen, sidebarWidth, splitRatio } = get();
-    saveLayout({ sidebarOpen, sidebarWidth, splitRatio });
+    const { sidebarOpen, sidebarWidth, splitRatio, notesEnabled } = get();
+    saveLayout({ sidebarOpen, sidebarWidth, splitRatio, notesEnabled });
   };
 
   return {
@@ -224,7 +226,7 @@ export const useStore = create<State>((set, get) => {
     askOpen: false,
     aiSettingsOpen: false,
     settingsSection: null,
-    memoryOpen: false,
+    memoryOpen: !initialLayout.notesEnabled,
     memoryTab: null,
     memoryFocusSlug: null,
     memoryVersion: 0,
@@ -235,6 +237,7 @@ export const useStore = create<State>((set, get) => {
     sidebarOpen: initialLayout.sidebarOpen,
     sidebarWidth: initialLayout.sidebarWidth,
     splitRatio: initialLayout.splitRatio,
+    notesEnabled: initialLayout.notesEnabled,
     data: {},
     body: "",
     loadId: 0,
@@ -251,7 +254,7 @@ export const useStore = create<State>((set, get) => {
       initPromise = (async () => {
         const recentWorkspaces = await ipc.getRecentWorkspaces().catch(() => [] as string[]);
         set({ recentWorkspaces });
-        if (!get().workspace && recentWorkspaces[0]) {
+        if (get().notesEnabled && !get().workspace && recentWorkspaces[0]) {
           await openWorkspacePath(recentWorkspaces[0]);
         }
       })();
@@ -465,6 +468,19 @@ export const useStore = create<State>((set, get) => {
 
     setSplitRatio: (ratio) => {
       set({ splitRatio: clampSplitRatio(ratio) });
+      persistLayout();
+    },
+
+    setNotesEnabled: (notesEnabled) => {
+      if (!notesEnabled) {
+        void flush().catch(() => {});
+        set({ notesEnabled: false, memoryOpen: true, askOpen: false, graph: false, collection: null, batch: null });
+      } else {
+        set({ notesEnabled: true });
+        if (!get().workspace && get().recentWorkspaces[0]) {
+          void openWorkspacePath(get().recentWorkspaces[0]);
+        }
+      }
       persistLayout();
     },
 

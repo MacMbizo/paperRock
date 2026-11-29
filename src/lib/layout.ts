@@ -7,6 +7,7 @@ export interface LayoutState {
   sidebarOpen: boolean;
   sidebarWidth: number;
   splitRatio: number;
+  notesEnabled: boolean;
 }
 
 export const clampSidebarWidth = (px: number): number =>
@@ -20,6 +21,7 @@ export function loadLayout(): LayoutState {
     sidebarOpen: true,
     sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
     splitRatio: DEFAULT_SPLIT_RATIO,
+    notesEnabled: false,
   };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -29,6 +31,7 @@ export function loadLayout(): LayoutState {
       sidebarOpen: typeof o.sidebarOpen === "boolean" ? o.sidebarOpen : true,
       sidebarWidth: typeof o.sidebarWidth === "number" ? clampSidebarWidth(o.sidebarWidth) : DEFAULT_SIDEBAR_WIDTH,
       splitRatio: typeof o.splitRatio === "number" ? clampSplitRatio(o.splitRatio) : DEFAULT_SPLIT_RATIO,
+      notesEnabled: typeof o.notesEnabled === "boolean" ? o.notesEnabled : false,
     };
   } catch {
     return fallback;
@@ -43,6 +46,7 @@ export function saveLayout(layout: LayoutState): void {
         sidebarOpen: layout.sidebarOpen,
         sidebarWidth: clampSidebarWidth(layout.sidebarWidth),
         splitRatio: clampSplitRatio(layout.splitRatio),
+        notesEnabled: layout.notesEnabled,
       }),
     );
   } catch {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as ipc from "../lib/ipc";
 import { askConfirm } from "../lib/dialogs";
 import { friendlyError } from "../lib/errors";
-import { TYPES, TYPE_LABELS, groupByType, joinScope, matchesQuery, memoryTitle, parseTags, projectNames, shareLabel, splitScope, toEdit, type ScopeKind } from "../lib/memory";
+import { TYPES, TYPE_LABELS, formatOrigin, groupByType, joinScope, matchesQuery, memoryTitle, parseTags, projectNames, shareLabel, splitScope, toEdit, type ScopeKind } from "../lib/memory";
 import { NUDGE_OPTIONS, parseGlobs, type NudgeMode } from "../lib/growth";
 import { useStore, type MemoryTab } from "../store";
 import { Icon, IconButton } from "./icons";
@@ -10,6 +10,7 @@ import { MemoryForm } from "./MemoryForm";
 import { ProjectsView } from "./ProjectsView";
 import { GrowthView } from "./GrowthView";
 import { HealthView } from "./HealthView";
+import { SkillsView } from "./SkillsView";
 
 const dim = { color: "var(--fg-dim)" } as const;
 const field = "w-full px-2 py-1 rounded border bg-transparent text-sm";
@@ -93,6 +94,11 @@ function Card({ m, inbox, existing, open, projects, onToggle, onDone, onError }:
             <span className="font-medium">{title}</span>
             {m.surface === "always" && <span className="text-xs px-1.5 rounded text-on-accent" style={{ background: "var(--accent)" }}>watch-out</span>}
             {inbox && m.updates && <span className="text-xs px-1.5 rounded" style={{ background: "var(--bg-hover)" }}>replaces saved</span>}
+            {m.origin && (
+              <span className="text-[11px] px-1.5 py-0.5 rounded border" style={{ ...border, color: "var(--fg-dim)" }}>
+                via {formatOrigin(m.origin)}
+              </span>
+            )}
           </span>
           <span className="block text-xs mt-0.5" style={dim}>
             {TYPE_LABELS[m.mtype] ?? m.mtype} · {shareLabel(m.share)}
@@ -186,7 +192,7 @@ function Card({ m, inbox, existing, open, projects, onToggle, onDone, onError }:
             </div>
           </details>
           <div className="text-xs mt-2" style={dim}>
-            {m.source || "unknown source"}{m.origin ? ` via ${m.origin}` : ""} · created {m.created || "?"} · last confirmed {m.last_confirmed || "never"}
+            {m.source || "unknown source"}{m.origin ? ` via ${formatOrigin(m.origin)}` : ""} · created {m.created || "?"} · last confirmed {m.last_confirmed || "never"}
           </div>
           <div className="flex gap-2 mt-3">
             {inbox ? (
@@ -223,6 +229,9 @@ function Card({ m, inbox, existing, open, projects, onToggle, onDone, onError }:
 export function MemoryPanel({ onClose }: { onClose: () => void }) {
   const refreshMemory = useStore((s) => s.refreshMemory);
   const current = useStore((s) => s.current);
+  const notesEnabled = useStore((s) => s.notesEnabled);
+  const sidebarOpen = useStore((s) => s.sidebarOpen);
+  const toggleSidebar = useStore((s) => s.toggleSidebar);
   const memoryTab = useStore((s) => s.memoryTab);
   const setMemoryTab = useStore((s) => s.setMemoryTab);
   const focusSlug = useStore((s) => s.memoryFocusSlug);
@@ -232,6 +241,7 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
   const [openKeyState, setOpenKeyState] = useState<{ forFocus: string | null; key: string | null } | null>(null);
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
+  const [creatingDecision, setCreatingDecision] = useState(false);
   const [err, setErr] = useState("");
   const [toast, setToast] = useState<Toast | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
@@ -320,13 +330,18 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
     );
   };
 
+  const decisions = listing ? listing.saved.filter((m) => m.mtype === "decision") : [];
+
   return (
     <div className="max-w-5xl mx-auto px-8 py-8">
       <div className="flex flex-wrap items-center gap-3 mb-4 pb-3 border-b" style={border}>
+        {!sidebarOpen && !notesEnabled && (
+          <IconButton icon="panelLeft" size={16} label="Show sidebar (Ctrl+\)" onClick={toggleSidebar} />
+        )}
         <div>
-          <h1 className="text-2xl font-bold">Agent memory</h1>
+          <h1 className="text-2xl font-bold">Memory &amp; Skills Hub</h1>
           <p className="text-xs mt-0.5" style={dim}>
-            Shared memory vault, inbox proposals, project digests, and real-time growth coaching.
+            Central decisions, preferences, lessons, and reusable skills shared across all your AIs over MCP.
           </p>
         </div>
         <div className="flex-1" />
@@ -339,7 +354,7 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
           <Icon name="settings" size={13} />
           Setup & hooks
         </button>
-        {current && (
+        {notesEnabled && current && (
           <button
             type="button"
             className={secondary + " inline-flex items-center gap-1.5"}
@@ -365,13 +380,15 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
         </div>
       ) : (
         <>
-          <div role="tablist" aria-label="Memory views" className="flex flex-wrap items-center gap-1 mb-4">
+          <div role="tablist" aria-label="Memory and Skills views" className="flex flex-wrap items-center gap-1 mb-4">
             <span className="text-[11px] uppercase tracking-wide mr-1" style={dim}>Review</span>
             {tabBtn("inbox", "Inbox", listing.inbox.length)}
             {tabBtn("changes", "What changed", changed.length)}
             <span className="mx-2 h-4 border-l" style={border} aria-hidden="true" />
-            <span className="text-[11px] uppercase tracking-wide mr-1" style={dim}>Library</span>
+            <span className="text-[11px] uppercase tracking-wide mr-1" style={dim}>Vault</span>
+            {tabBtn("decisions", "Decisions", decisions.length)}
             {tabBtn("all", "All", listing.saved.length)}
+            {tabBtn("skills", "Skills")}
             {tabBtn("projects", "Projects")}
             {tabBtn("health", "Health")}
             {tabBtn("growth", "Growth", (digest?.growth_due ? 1 : 0) + (digest?.focus_due ?? 0))}
@@ -443,6 +460,35 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
               onToast={showToast}
             />
           )}
+
+          {tab === "decisions" && (
+            <>
+              <p className="text-xs mb-3" style={dim}>
+                Architectural choices, UI standards, and trade-offs recorded once here instead of repeating them in CLAUDE.md or GEMINI.md files.
+              </p>
+              <div className="flex gap-2 mb-3">
+                <input className={field} style={border} aria-label="Search decisions" placeholder="Search decisions…" value={query} onChange={(e) => setQuery(e.target.value)} />
+                <button type="button" className={secondary + " shrink-0"} style={border} onClick={() => setCreatingDecision(true)}>+ New decision</button>
+              </div>
+              {creatingDecision && (
+                <MemoryForm
+                  type="decision"
+                  heading="New architectural / design decision"
+                  onCreated={() => { setCreatingDecision(false); void load(); }}
+                  onCancel={() => setCreatingDecision(false)}
+                />
+              )}
+              {decisions.length === 0 ? (
+                <p className="text-sm" style={dim}>
+                  No saved decisions yet. Add one above or ask any connected AI to remember choices you make together via MCP.
+                </p>
+              ) : (
+                decisions.filter((m) => matchesQuery(m, query)).map((m) => card(m, false))
+              )}
+            </>
+          )}
+
+          {tab === "skills" && <SkillsView onToast={showToast} />}
 
           {tab === "projects" && <ProjectsView saved={listing.saved} renderCard={(m) => card(m, false)} onChanged={() => void load()} />}
 

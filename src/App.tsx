@@ -59,6 +59,7 @@ export default function App() {
     setAiSettingsOpen,
     memoryOpen,
     memoryDigest,
+    notesEnabled,
     openMemory,
     setMemoryOpen,
     openAsk,
@@ -119,10 +120,10 @@ export default function App() {
       } else if (key === "s" && current) {
         e.preventDefault();
         void saveNow();
-      } else if (key === "d" && workspace) {
+      } else if (key === "d" && notesEnabled && workspace) {
         e.preventDefault();
         void openDailyNote();
-      } else if (e.shiftKey && key === "a" && workspace) {
+      } else if (e.shiftKey && key === "a" && notesEnabled && workspace) {
         e.preventDefault();
         if (useStore.getState().askOpen) setAskOpen(false);
         else void openAsk();
@@ -131,7 +132,8 @@ export default function App() {
         toggleSidebar();
       } else if (e.shiftKey && key === "m") {
         e.preventDefault();
-        if (useStore.getState().memoryOpen) setMemoryOpen(false);
+        if (!useStore.getState().notesEnabled) void openMemory();
+        else if (useStore.getState().memoryOpen) setMemoryOpen(false);
         else void openMemory();
       } else if (e.key === ",") {
         e.preventDefault();
@@ -140,7 +142,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [workspace, current, closeTab, saveNow, openDailyNote, openAsk, setAskOpen, toggleSidebar, openMemory, setMemoryOpen, setAiSettingsOpen]);
+  }, [notesEnabled, workspace, current, closeTab, saveNow, openDailyNote, openAsk, setAskOpen, toggleSidebar, openMemory, setMemoryOpen, setAiSettingsOpen]);
 
   const outline = useMemo(() => (current ? extractOutline(body) : []), [current, body]);
   const stats = useMemo(() => (current ? wordStats(body) : { words: 0, minutes: 0 }), [current, body]);
@@ -189,10 +191,10 @@ export default function App() {
         </>
       )}
       <div className="flex-1 flex flex-col min-w-0">
-        <TabBar />
+        {notesEnabled && <TabBar />}
         <div className="flex-1 flex min-h-0">
           <main className="flex-1 overflow-y-auto min-w-0">
-            {memoryOpen ? (
+            {!notesEnabled || memoryOpen ? (
               <MemoryPanel onClose={() => setMemoryOpen(false)} />
             ) : !workspace ? (
               <div className="h-full flex flex-col items-center justify-center gap-3">
@@ -380,7 +382,7 @@ export default function App() {
               </div>
             )}
           </main>
-          {workspace && split && <SplitPane key={split} path={split} />}
+          {notesEnabled && workspace && split && <SplitPane key={split} path={split} />}
         </div>
       </div>
       <CommandPalette />

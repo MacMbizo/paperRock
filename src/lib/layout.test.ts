@@ -27,16 +27,18 @@ describe("layout persistence and clamping", () => {
       sidebarOpen: true,
       sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
       splitRatio: DEFAULT_SPLIT_RATIO,
+      notesEnabled: false,
     });
 
-    saveLayout({ sidebarOpen: false, sidebarWidth: 320, splitRatio: 0.42 });
-    expect(loadLayout()).toEqual({ sidebarOpen: false, sidebarWidth: 320, splitRatio: 0.42 });
+    saveLayout({ sidebarOpen: false, sidebarWidth: 320, splitRatio: 0.42, notesEnabled: true });
+    expect(loadLayout()).toEqual({ sidebarOpen: false, sidebarWidth: 320, splitRatio: 0.42, notesEnabled: true });
 
     localStorage.setItem("paperrock.layout.v1", "{bad");
     expect(loadLayout()).toEqual({
       sidebarOpen: true,
       sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
       splitRatio: DEFAULT_SPLIT_RATIO,
+      notesEnabled: false,
     });
   });
 });

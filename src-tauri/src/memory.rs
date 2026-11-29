@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::library::split_frontmatter;
 
-pub const TYPES: &[&str] = &["preference", "feedback", "lesson", "project", "profile", "growth", "reference"];
+pub const TYPES: &[&str] = &["decision", "preference", "feedback", "lesson", "project", "profile", "growth", "reference"];
 pub const GROWTH_STATUSES: &[&str] = &["", "active", "focus", "guardrailed", "parked", "graduated"];
 pub const NUDGE_MODES: &[&str] = &["", "off", "apply", "whisper", "coach", "guardrail", "private"];
 pub const MAX_FOCUS: usize = 2;
@@ -460,6 +460,7 @@ fn snapshot(vault: &Path, message: &str) {
 
 fn heading(t: &str) -> &'static str {
     match t {
+        "decision" => "Decisions",
         "preference" => "Preferences",
         "feedback" => "Feedback and corrections",
         "lesson" => "Lessons learned",
@@ -689,6 +690,8 @@ pub fn briefing(vault: &Path, local_client: bool, project: Option<&str>, cap: us
             block.push_str(&format!("\n## {head}\n"));
         }
         if m.surface == "always" {
+            block.push_str(&format!("- **{}**: {}\n  {}\n", m.name, m.description, clip(&m.body.replace('\n', " "), 400)));
+        } else if m.mtype == "decision" && is_this_project(m) {
             block.push_str(&format!("- **{}**: {}\n  {}\n", m.name, m.description, clip(&m.body.replace('\n', " "), 400)));
         } else if m.mtype == "project" && is_this_project(m) {
             block.push_str(&format!("- **{}**: {}\n  {}\n", m.name, m.description, clip(&m.body.replace('\n', " "), 500)));
@@ -2377,6 +2380,26 @@ mod tests {
 
         ensure_gitignore(&v);
         assert!(fs::read_to_string(v.join(".gitignore")).unwrap().contains("_nudges.json"));
+        let _ = fs::remove_dir_all(v.parent().unwrap());
+    }
+
+    #[test]
+    fn decision_memory_saves_briefs_and_recalls() {
+        let v = vault("decision", "auto");
+        let mut r = req("SQLite over Postgres", "decision");
+        r.explicit = true;
+        r.scope = Some("project:paperRock".into());
+        r.description = "Use embedded SQLite instead of external Postgres".into();
+        r.body = "Context: desktop local-first app. Choice: SQLite. Rationale: zero setup.".into();
+        remember(&v, r).unwrap();
+
+        let b = briefing(&v, false, Some("paperRock"), 6000);
+        assert!(b.contains("## Decisions"));
+        assert!(b.contains("SQLite over Postgres"));
+        assert!(b.contains("Rationale: zero setup."));
+
+        let rec = recall(&v, false, "SQLite Postgres", Some("paperRock"), 5);
+        assert!(rec.contains("SQLite over Postgres"));
         let _ = fs::remove_dir_all(v.parent().unwrap());
     }
 }

@@ -37,18 +37,23 @@ export function CommandPalette() {
   const chooseWorkspace = useStore((s) => s.chooseWorkspace);
   const setAiSettingsOpen = useStore((s) => s.setAiSettingsOpen);
   const hasWorkspace = useStore((s) => !!s.workspace);
+  const notesEnabled = useStore((s) => s.notesEnabled);
+  const setNotesEnabled = useStore((s) => s.setNotesEnabled);
   const current = useStore((s) => s.current);
   const body = useStore((s) => s.body);
   const split = useStore((s) => s.split);
   const hasMemory = useStore((s) => !!s.memoryDigest);
+
+  const visibleModes = notesEnabled && hasWorkspace ? MODES_ORDER : MODES_ORDER.filter((m) => m.id === "memory" || m.id === "commands");
+  const effectiveExplicitMode = visibleModes.some((m) => m.id === explicitMode) ? explicitMode : "memory";
 
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<(ipc.SearchHit & { score?: number })[]>([]);
   const [memories, setMemories] = useState<ipc.MemoryListing | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  const parsed = parsePaletteInput(q, explicitMode);
-  const mode = parsed.mode;
+  const parsed = parsePaletteInput(q, effectiveExplicitMode);
+  const mode = visibleModes.some((m) => m.id === parsed.mode) ? parsed.mode : "memory";
   const query = parsed.query;
 
   const close = () => {
@@ -63,7 +68,7 @@ export function CommandPalette() {
       if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
         if (open) close();
-        else openPalette("text");
+        else openPalette(notesEnabled && hasWorkspace ? "text" : "memory");
       } else if (mod && e.shiftKey && e.key.toLowerCase() === "p") {
         e.preventDefault();
         openPalette("commands");
@@ -119,7 +124,7 @@ export function CommandPalette() {
   }, [query, open, hasWorkspace, hasMemory, mode]);
 
   const actions: PaletteAction[] = [
-    ...(hasWorkspace
+    ...(notesEnabled && hasWorkspace
       ? [
           {
             id: "daily-note",
@@ -181,6 +186,26 @@ export function CommandPalette() {
             },
           },
           {
+            id: "open-skills",
+            section: "Memory",
+            label: "Open Skills bank",
+            keywords: "skills agents playbooks library mcp",
+            run: () => {
+              close();
+              void openMemory("skills");
+            },
+          },
+          {
+            id: "open-decisions",
+            section: "Memory",
+            label: "Open Decisions",
+            keywords: "decision adr choice rationale",
+            run: () => {
+              close();
+              void openMemory("decisions");
+            },
+          },
+          {
             id: "open-growth",
             section: "Memory",
             label: "Open Growth & ambient nudges",
@@ -192,7 +217,7 @@ export function CommandPalette() {
           },
         ]
       : []),
-    ...(hasWorkspace
+    ...(notesEnabled && hasWorkspace
       ? [
           {
             id: "open-graph",
@@ -289,15 +314,29 @@ export function CommandPalette() {
       },
     },
     {
-      id: "open-workspace",
+      id: "toggle-notes",
       section: "Workspace",
-      label: "Open workspace folder…",
-      keywords: "switch project",
+      label: notesEnabled ? "Hide Notes workspace (Vault-First mode)" : "Show Notes workspace",
+      keywords: "notes folder toggle mode vault",
       run: () => {
+        setNotesEnabled(!notesEnabled);
         close();
-        void chooseWorkspace();
       },
     },
+    ...(notesEnabled
+      ? [
+          {
+            id: "open-workspace",
+            section: "Workspace",
+            label: "Open workspace folder…",
+            keywords: "switch project",
+            run: () => {
+              close();
+              void chooseWorkspace();
+            },
+          },
+        ]
+      : []),
     {
       id: "open-settings",
       section: "Workspace",
@@ -339,9 +378,9 @@ export function CommandPalette() {
             onKeyDown={(e) => {
               if (e.key === "Tab") {
                 e.preventDefault();
-                const i = MODES_ORDER.findIndex((m) => m.id === mode);
+                const i = visibleModes.findIndex((m) => m.id === mode);
                 const dir = e.shiftKey ? -1 : 1;
-                const next = MODES_ORDER[(i + dir + MODES_ORDER.length) % MODES_ORDER.length].id;
+                const next = visibleModes[(i + dir + visibleModes.length) % visibleModes.length].id;
                 setExplicitMode(next);
                 setQ("");
                 setHits([]);
@@ -352,7 +391,7 @@ export function CommandPalette() {
             className="flex-1 px-4 py-3 bg-transparent outline-none text-sm"
           />
           <div className="flex items-center gap-0.5 shrink-0">
-            {MODES_ORDER.map((m) => (
+            {visibleModes.map((m) => (
               <button
                 key={m.id}
                 type="button"

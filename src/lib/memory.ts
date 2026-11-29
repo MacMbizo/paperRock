@@ -1,6 +1,7 @@
 import type { MemoryHealth, AnalysisResult, Memory, MemoryDigest, MemoryEdit, NewMemory } from "./ipc";
 
 export const TYPE_LABELS: Record<string, string> = {
+  decision: "Decisions",
   preference: "Preferences",
   feedback: "Feedback and corrections",
   lesson: "Lessons learned",
@@ -10,6 +11,28 @@ export const TYPE_LABELS: Record<string, string> = {
   reference: "References",
 };
 export const TYPES = Object.keys(TYPE_LABELS);
+
+const ORIGIN_MAP: Record<string, string> = {
+  "claude-code": "Claude Code",
+  claude: "Claude",
+  antigravity: "Antigravity",
+  "gemini-cli": "Gemini CLI",
+  gemini: "Gemini",
+  cursor: "Cursor",
+  windsurf: "Windsurf",
+  codex: "Codex",
+  vscode: "VS Code",
+  user: "You",
+  app: "You",
+  mcp: "MCP agent",
+};
+
+/** Human-readable client/agent label for memory origin attribution. */
+export function formatOrigin(origin: string): string {
+  const clean = origin.trim();
+  if (!clean) return "";
+  return ORIGIN_MAP[clean.toLowerCase()] ?? clean;
+}
 
 /** Group memories by type in display order, dropping empty groups. */
 export function groupByType(items: Memory[]): { type: string; label: string; items: Memory[] }[] {

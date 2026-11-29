@@ -343,3 +343,41 @@ export const memoryNudgeFeedback = (id: string, action: "helpful" | "noisy" | "s
 
 export const saveAsset = (name: string, data: Uint8Array) => invoke<string>("save_asset", { name, data: Array.from(data) });
 export const readAssetDataUrl = (path: string) => invoke<string>("read_asset_data_url", { path });
+
+export interface LibraryItem {
+  kind: "skills" | "agents";
+  name: string;
+  description: string;
+  tools: string[];
+  model: string;
+  body: string;
+  path: string;
+  source: "vault" | "workspace";
+  tags: string[];
+  updated: string;
+  origin: string;
+}
+
+export const vaultLibraryList = () => invoke<LibraryItem[]>("vault_library_list");
+export const vaultSkillSave = (item: {
+  kind: "skills" | "agents";
+  name: string;
+  description: string;
+  body: string;
+  tools?: string[];
+  model?: string;
+  tags?: string[];
+  origin?: string;
+}) =>
+  invoke<LibraryItem>("vault_skill_save", {
+    kind: item.kind,
+    name: item.name,
+    description: item.description,
+    body: item.body,
+    tools: item.tools ?? [],
+    model: item.model ?? "",
+    tags: item.tags ?? [],
+    origin: item.origin ?? "user",
+  });
+export const vaultSkillDelete = (kind: "skills" | "agents", name: string) =>
+  invoke<void>("vault_skill_delete", { kind, name });
