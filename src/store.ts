@@ -8,6 +8,10 @@ import { addTab, closeTab as closeTabPure, dropUnder, isUnder, loadSavedTabs, re
 import { convertForImport, uniquePath } from "./lib/import";
 import { alwaysNotice } from "./lib/memory";
 import { TEMPLATES, defaultsFor, stringifySchema, type Schema } from "./lib/schema";
+import type { PaletteMode } from "./lib/commands";
+import { clampSidebarWidth, clampSplitRatio, loadLayout, saveLayout } from "./lib/layout";
+
+export type MemoryTab = "inbox" | "changes" | "projects" | "growth" | "health" | "all";
 
 export interface ToastItem {
   id: number;
@@ -33,10 +37,19 @@ interface State {
   aiSettingsOpen: boolean;
   /** which settings section to show when the dialog opens (null = the last one used) */
   settingsSection: string | null;
-  /** the agent-memory inbox/digest panel is open */
+  /** the agent-memory inbox/digest workspace view is open */
   memoryOpen: boolean;
+  /** optional initial/active tab inside Agent Memory */
+  memoryTab: MemoryTab | null;
+  /** optional memory slug to focus/expand inside Agent Memory */
+  memoryFocusSlug: string | null;
   /** what needs review in the memory vault (null when there is no vault) */
   memoryDigest: ipc.MemoryDigest | null;
+  paletteOpen: boolean;
+  paletteMode: PaletteMode;
+  sidebarOpen: boolean;
+  sidebarWidth: number;
+  splitRatio: number;
   data: Record<string, unknown>;
   body: string;
   /** bumps whenever a note is loaded, so the editor can reset its content */
@@ -60,7 +73,15 @@ interface State {
   openCollection: (dir: string) => Promise<void>;
   openBatch: (dir: string) => Promise<void>;
   openGraph: () => Promise<void>;
+  openMemory: (tab?: MemoryTab | null, focusSlug?: string | null) => Promise<void>;
   setMemoryOpen: (open: boolean) => void;
+  setMemoryTab: (tab: MemoryTab) => void;
+  openPalette: (mode?: PaletteMode) => void;
+  setPaletteOpen: (open: boolean) => void;
+  setPaletteMode: (mode: PaletteMode) => void;
+  toggleSidebar: () => void;
+  setSidebarWidth: (px: number) => void;
+  setSplitRatio: (ratio: number) => void;
   /** open Settings straight on a section, e.g. "memory" */
   openSettings: (section: string) => void;
   /** reload the memory digest; with `announce`, flag changed watch-outs in a toast */
@@ -170,6 +191,12 @@ export const useStore = create<State>((set, get) => {
       if (saved.active) await get().openNote(saved.active);
     });
 
+  const initialLayout = loadLayout();
+  const persistLayout = () => {
+    const { sidebarOpen, sidebarWidth, splitRatio } = get();
+    saveLayout({ sidebarOpen, sidebarWidth, splitRatio });
+  };
+
   return {
     workspace: null,
     recentWorkspaces: [],
@@ -183,7 +210,14 @@ export const useStore = create<State>((set, get) => {
     aiSettingsOpen: false,
     settingsSection: null,
     memoryOpen: false,
+    memoryTab: null,
+    memoryFocusSlug: null,
     memoryDigest: null,
+    paletteOpen: false,
+    paletteMode: "text",
+    sidebarOpen: initialLayout.sidebarOpen,
+    sidebarWidth: initialLayout.sidebarWidth,
+    splitRatio: initialLayout.splitRatio,
     data: {},
     body: "",
     loadId: 0,
@@ -228,6 +262,7 @@ export const useStore = create<State>((set, get) => {
           collection: null,
           batch: null,
           graph: false,
+          memoryOpen: false,
           data,
           body,
           loadId: s.loadId + 1,
@@ -273,13 +308,13 @@ export const useStore = create<State>((set, get) => {
     openCollection: (dir) =>
       guard(async () => {
         await flush();
-        set({ collection: dir, batch: null, graph: false, current: null, data: {}, body: "", saveState: "idle", externalChange: false });
+        set({ collection: dir, batch: null, graph: false, memoryOpen: false, current: null, data: {}, body: "", saveState: "idle", externalChange: false });
       }),
 
     openBatch: (dir) =>
       guard(async () => {
         await flush();
-        set({ batch: dir, collection: null, graph: false, current: null, data: {}, body: "", saveState: "idle", externalChange: false });
+        set({ batch: dir, collection: null, graph: false, memoryOpen: false, current: null, data: {}, body: "", saveState: "idle", externalChange: false });
       }),
 
     saveNow: async () => {
@@ -322,7 +357,7 @@ export const useStore = create<State>((set, get) => {
     openGraph: () =>
       guard(async () => {
         await flush();
-        set({ graph: true, batch: null, collection: null, current: null, data: {}, body: "", saveState: "idle", externalChange: false });
+        set({ graph: true, batch: null, collection: null, memoryOpen: false, current: null, data: {}, body: "", saveState: "idle", externalChange: false });
       }),
 
     openLink: (target) =>
@@ -343,7 +378,48 @@ export const useStore = create<State>((set, get) => {
 
     openSettings: (section) => set({ aiSettingsOpen: true, settingsSection: section }),
 
-    setMemoryOpen: (memoryOpen) => set({ memoryOpen }),
+    openMemory: async (tab = null, focusSlug = null) => {
+      await flush().catch(() => {});
+      set({
+        memoryOpen: true,
+        memoryTab: tab ?? null,
+        memoryFocusSlug: focusSlug ?? null,
+        graph: false,
+        collection: null,
+        batch: null,
+      });
+    },
+
+    setMemoryOpen: (memoryOpen) => {
+      if (memoryOpen) {
+        void get().openMemory();
+      } else {
+        set({ memoryOpen: false });
+      }
+    },
+
+    setMemoryTab: (memoryTab) => set({ memoryTab, memoryFocusSlug: null }),
+
+    openPalette: (mode = "text") => set({ paletteOpen: true, paletteMode: mode }),
+
+    setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
+
+    setPaletteMode: (paletteMode) => set({ paletteMode }),
+
+    toggleSidebar: () => {
+      set((s) => ({ sidebarOpen: !s.sidebarOpen }));
+      persistLayout();
+    },
+
+    setSidebarWidth: (px) => {
+      set({ sidebarWidth: clampSidebarWidth(px) });
+      persistLayout();
+    },
+
+    setSplitRatio: (ratio) => {
+      set({ splitRatio: clampSplitRatio(ratio) });
+      persistLayout();
+    },
 
     refreshMemory: async (announce = false) => {
       try {

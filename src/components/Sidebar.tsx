@@ -237,11 +237,14 @@ function Node({
   );
 }
 
-export function Sidebar() {
+export function Sidebar({ width }: { width: number }) {
   const {
     workspace,
     recentWorkspaces,
     tree,
+    graph,
+    memoryOpen,
+    memoryTab,
     newNote,
     newFolder,
     createCollection,
@@ -250,10 +253,13 @@ export function Sidebar() {
     setAiSettingsOpen,
     openGraph,
     importDocuments,
-    setMemoryOpen,
+    openMemory,
+    openPalette,
+    toggleSidebar,
     memoryDigest,
   } = useStore();
   const attention = attentionCount(memoryDigest);
+  const growthAttention = memoryDigest ? (memoryDigest.growth_due ? 1 : 0) + (memoryDigest.focus_due ?? 0) : 0;
   const [picking, setPicking] = useState(false);
   const [wsOpen, setWsOpen] = useState(false);
   const [menuFor, setMenuFor] = useState<string | null>(null);
@@ -262,7 +268,10 @@ export function Sidebar() {
   const allDirs = collectDirs(tree);
 
   return (
-    <aside className="w-64 shrink-0 flex flex-col border-r" style={{ background: "var(--bg-side)", borderColor: "var(--border)" }}>
+    <aside
+      className="shrink-0 flex flex-col border-r"
+      style={{ width, background: "var(--bg-side)", borderColor: "var(--border)" }}
+    >
       <div ref={wsRef} className="relative px-2 pt-2.5 pb-1">
         <button
           type="button"
@@ -328,7 +337,7 @@ export function Sidebar() {
         )}
       </div>
 
-      <div className="px-2 pb-2 flex items-center">
+      <div className="px-2 pb-1.5 flex items-center">
         <IconButton icon="plus" label="New note" onClick={async () => { const n = await askText({ title: "New note", placeholder: "Note name" }); if (n) newNote("", n); }} />
         <IconButton icon="folderPlus" label="New folder" onClick={async () => { const n = await askText({ title: "New folder", placeholder: "Folder name" }); if (n) newFolder(n); }} />
         <div ref={pickRef} className="relative">
@@ -355,7 +364,6 @@ export function Sidebar() {
             </div>
           )}
         </div>
-        <span className="flex-1" />
         <IconButton
           icon="import"
           label="Import Word, HTML or Markdown files"
@@ -365,12 +373,77 @@ export function Sidebar() {
             else if (typeof picked === "string") importDocuments([picked]);
           }}
         />
-        <IconButton icon="graph" label="Link graph" onClick={() => openGraph()} />
-        {memoryDigest && <IconButton icon="memory" label="Agent memory: inbox and what changed" badge={attention} onClick={() => setMemoryOpen(true)} />}
-        <IconButton icon="settings" label="Settings" onClick={() => setAiSettingsOpen(true)} />
+        <span className="flex-1" />
+        <IconButton icon="settings" label="Settings (Ctrl+,)" onClick={() => setAiSettingsOpen(true)} />
+        <IconButton icon="panelLeft" label="Hide sidebar (Ctrl+\)" onClick={toggleSidebar} />
       </div>
 
-      <div className="px-2 pb-1 text-xs" style={{ color: "var(--fg-dim)" }}>Ctrl+K to search · Ctrl+W closes a tab</div>
+      <div className="px-2 pb-2">
+        <button
+          type="button"
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded border text-xs hover:bg-[var(--bg-hover)]"
+          style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--fg-dim)" }}
+          onClick={() => openPalette("text")}
+        >
+          <Icon name="search" size={13} />
+          <span className="flex-1 text-left">Search or command…</span>
+          <kbd className="text-[10px] font-sans opacity-75">Ctrl+K</kbd>
+        </button>
+      </div>
+
+      <div className="px-1.5 pb-2 mb-1.5 border-b text-sm" style={{ borderColor: "var(--border)" }}>
+        {memoryDigest && (
+          <>
+            <button
+              type="button"
+              className="w-full flex items-center gap-2 px-2 py-1 rounded text-left hover:bg-[var(--bg-hover)]"
+              style={{
+                background: memoryOpen && memoryTab !== "growth" ? "var(--bg-hover)" : undefined,
+                fontWeight: memoryOpen && memoryTab !== "growth" ? 600 : 400,
+              }}
+              onClick={() => void openMemory()}
+            >
+              <span style={{ color: "var(--fg-dim)" }}><Icon name="memory" size={14} /></span>
+              <span className="flex-1 truncate">Agent memory</span>
+              {attention > 0 && (
+                <span className="min-w-4 text-[10px] leading-4 text-center px-1.5 rounded-full text-on-accent" style={{ background: "var(--accent)" }}>
+                  {attention}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="w-full flex items-center gap-2 px-2 py-1 rounded text-left hover:bg-[var(--bg-hover)]"
+              style={{
+                background: memoryOpen && memoryTab === "growth" ? "var(--bg-hover)" : undefined,
+                fontWeight: memoryOpen && memoryTab === "growth" ? 600 : 400,
+              }}
+              onClick={() => void openMemory("growth")}
+            >
+              <span style={{ color: "var(--fg-dim)" }}><Icon name="sparkles" size={14} /></span>
+              <span className="flex-1 truncate">Growth &amp; nudges</span>
+              {growthAttention > 0 && (
+                <span className="min-w-4 text-[10px] leading-4 text-center px-1.5 rounded-full" style={{ background: "var(--warn)", color: "var(--on-warn)" }}>
+                  {growthAttention}
+                </span>
+              )}
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          className="w-full flex items-center gap-2 px-2 py-1 rounded text-left hover:bg-[var(--bg-hover)]"
+          style={{
+            background: graph ? "var(--bg-hover)" : undefined,
+            fontWeight: graph ? 600 : 400,
+          }}
+          onClick={() => void openGraph()}
+        >
+          <span style={{ color: "var(--fg-dim)" }}><Icon name="graph" size={14} /></span>
+          <span className="flex-1 truncate">Link graph</span>
+        </button>
+      </div>
+
       <nav aria-label="Notes" className="flex-1 overflow-y-auto px-1 pb-3">
         {tree.map((n) => (
           <Node key={n.path} node={n} depth={0} allDirs={allDirs} menuFor={menuFor} setMenuFor={setMenuFor} />

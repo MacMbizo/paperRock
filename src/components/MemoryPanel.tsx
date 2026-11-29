@@ -2,11 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as ipc from "../lib/ipc";
 import { askConfirm } from "../lib/dialogs";
 import { friendlyError } from "../lib/errors";
-import { useDialog } from "../lib/useDialog";
 import { TYPES, TYPE_LABELS, groupByType, joinScope, matchesQuery, memoryTitle, parseTags, projectNames, shareLabel, splitScope, toEdit, type ScopeKind } from "../lib/memory";
 import { NUDGE_OPTIONS, parseGlobs, type NudgeMode } from "../lib/growth";
-import { useStore } from "../store";
-import { IconButton } from "./icons";
+import { useStore, type MemoryTab } from "../store";
+import { Icon, IconButton } from "./icons";
 import { MemoryForm } from "./MemoryForm";
 import { ProjectsView } from "./ProjectsView";
 import { GrowthView } from "./GrowthView";
@@ -220,28 +219,28 @@ function Card({ m, inbox, existing, open, projects, onToggle, onDone, onError }:
   );
 }
 
-type Tab = "inbox" | "changes" | "projects" | "growth" | "health" | "all";
-
-/** Review what agents proposed and changed, and browse everything remembered. */
+/** Full-canvas workspace view for reviewing agent proposals, changes, and growth coaching. */
 export function MemoryPanel({ onClose }: { onClose: () => void }) {
   const refreshMemory = useStore((s) => s.refreshMemory);
-  const [tab, setTab] = useState<Tab | null>(null);
+  const current = useStore((s) => s.current);
+  const memoryTab = useStore((s) => s.memoryTab);
+  const setMemoryTab = useStore((s) => s.setMemoryTab);
+  const focusSlug = useStore((s) => s.memoryFocusSlug);
+
   const [listing, setListing] = useState<ipc.MemoryListing | null>(null);
   const [digest, setDigest] = useState<ipc.MemoryDigest | null>(null);
-  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [openKeyState, setOpenKeyState] = useState<{ forFocus: string | null; key: string | null } | null>(null);
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
   const [err, setErr] = useState("");
   const [toast, setToast] = useState<Toast | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
-  const dialog = useDialog<HTMLDivElement>(onClose);
 
   const load = useCallback(async () => {
     try {
       const [l, d] = await Promise.all([ipc.memoryList(), ipc.memoryDigest()]);
       setListing(l);
       setDigest(d);
-      setTab((t) => t ?? (l.inbox.length > 0 ? "inbox" : d && d.new.length + d.updated.length > 0 ? "changes" : "all"));
     } catch (e) {
       setErr(friendlyError(e));
     }
@@ -249,10 +248,18 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
   }, [refreshMemory]);
 
   useEffect(() => {
-    // initial fetch from the backend on open
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load();
-  }, [load]);
+    let live = true;
+    Promise.all([ipc.memoryList(), ipc.memoryDigest()])
+      .then(([l, d]) => {
+        if (!live) return;
+        setListing(l);
+        setDigest(d);
+      })
+      .catch((e) => live && setErr(friendlyError(e)));
+    return () => {
+      live = false;
+    };
+  }, []);
 
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
 
@@ -262,9 +269,25 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
     if (t) toastTimer.current = window.setTimeout(() => setToast(null), 10000);
   };
 
+  const defaultTab: MemoryTab = listing
+    ? listing.inbox.length > 0
+      ? "inbox"
+      : digest && digest.new.length + digest.updated.length > 0
+        ? "changes"
+        : "all"
+    : "inbox";
+  const tab: MemoryTab = memoryTab ?? defaultTab;
+  const openKey =
+    openKeyState && openKeyState.forFocus === focusSlug
+      ? openKeyState.key
+      : focusSlug
+        ? `${tab === "inbox" ? "i" : "s"}:${focusSlug}`
+        : null;
+  const setOpenKey = (key: string | null) => setOpenKeyState({ forFocus: focusSlug, key });
+
   const changed = digest ? [...digest.new, ...digest.updated] : [];
   const projects = listing ? projectNames(listing.saved) : [];
-  const tabBtn = (id: Tab, label: string, n?: number) => (
+  const tabBtn = (id: MemoryTab, label: string, n?: number) => (
     <button
       key={id}
       type="button"
@@ -272,7 +295,10 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
       aria-selected={tab === id}
       className="px-3 py-1 rounded text-sm"
       style={{ background: tab === id ? "var(--bg-hover)" : "transparent", fontWeight: tab === id ? 600 : 400 }}
-      onClick={() => { setTab(id); setOpenKey(null); }}
+      onClick={() => {
+        setMemoryTab(id);
+        setOpenKeyState({ forFocus: null, key: null });
+      }}
     >
       {label}{n ? ` (${n})` : ""}
     </button>
@@ -295,164 +321,176 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center pt-12 overflow-y-auto" style={{ background: "rgba(0,0,0,0.4)" }} onMouseDown={onClose}>
-      <div
-        ref={dialog}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="memory-panel-title"
-        tabIndex={-1}
-        className="w-[44rem] max-w-[95vw] mb-12 rounded-lg border p-4 shadow-2xl outline-none"
-        style={{ background: "var(--bg)", ...border }}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center mb-2">
-          <h2 id="memory-panel-title" className="font-semibold text-lg">Agent memory</h2>
-          <IconButton icon="x" label="Close" className="ml-auto" onClick={onClose} />
+    <div className="max-w-5xl mx-auto px-8 py-8">
+      <div className="flex flex-wrap items-center gap-3 mb-4 pb-3 border-b" style={border}>
+        <div>
+          <h1 className="text-2xl font-bold">Agent memory</h1>
+          <p className="text-xs mt-0.5" style={dim}>
+            Shared memory vault, inbox proposals, project digests, and real-time growth coaching.
+          </p>
         </div>
-        {err && <div role="alert" className="mb-2 p-2 rounded text-sm error-box">{err}</div>}
-        {!listing ? (
-          <div className="text-sm" style={dim}>
-            {err ? (
-              <div className="mt-2">
-                <button type="button" className={primary} style={{ background: "var(--accent)" }} onClick={() => { onClose(); useStore.getState().openSettings("memory"); }}>
-                  Set it up in Settings
-                </button>
-              </div>
-            ) : (
-              "Loading…"
-            )}
-          </div>
-        ) : (
-          <>
-            <div role="tablist" aria-label="Memory views" className="flex flex-wrap items-center gap-1 mb-3">
-              <span className="text-[11px] uppercase tracking-wide mr-1" style={dim}>Review</span>
-              {tabBtn("inbox", "Inbox", listing.inbox.length)}
-              {tabBtn("changes", "What changed", changed.length)}
-              <span className="mx-2 h-4 border-l" style={border} aria-hidden="true" />
-              <span className="text-[11px] uppercase tracking-wide mr-1" style={dim}>Library</span>
-              {tabBtn("all", "All", listing.saved.length)}
-              {tabBtn("projects", "Projects")}
-              {tabBtn("health", "Health")}
-              {tabBtn("growth", "Growth", (digest?.growth_due ? 1 : 0) + (digest?.focus_due ?? 0))}
-            </div>
-
-            {tab === "inbox" && (
-              <>
-                <p className="text-xs mb-2" style={dim}>Things agents want to remember. Nothing here is used until you approve it. Open one to edit it first.</p>
-                {listing.inbox.length === 0 && <p className="text-sm" style={dim}>Nothing waiting.</p>}
-                {listing.inbox.map((i) => card(i.proposal, true, i.existing))}
-              </>
-            )}
-
-            {tab === "changes" && digest && (
-              <>
-                <div className="flex items-center gap-2 text-xs mb-2" style={dim}>
-                  <span>
-                    {digest.last_review ? `Since your last review on ${new Date(digest.last_review * 1000).toLocaleDateString()}` : "Since the vault was created"}
-                    {digest.stale > 0 && ` · ${digest.stale} not confirmed in 90+ days`}
-                  </span>
-                  <label className="ml-auto">Remind me{" "}
-                    <select
-                      className="bg-transparent border rounded px-1"
-                      style={border}
-                      value={digest.digest_days}
-                      onChange={async (e) => { await ipc.memorySetDigestDays(Number(e.target.value)); void load(); }}
-                    >
-                      <option value={1}>daily</option>
-                      <option value={7}>weekly</option>
-                      <option value={30}>monthly</option>
-                      <option value={0}>never</option>
-                    </select>
-                  </label>
-                </div>
-                {digest.always.length > 0 && (
-                  <div className="mb-2 p-2 rounded text-sm" style={{ background: "var(--bg-hover)" }}>Watch-outs changed: <strong>{digest.always.join(", ")}</strong></div>
-                )}
-                {changed.length === 0 && <p className="text-sm" style={dim}>No changes since your last review.</p>}
-                {digest.new.length > 0 && <h3 className="text-xs font-semibold uppercase mt-2 mb-1" style={dim}>New</h3>}
-                {digest.new.map((m) => card(m, false))}
-                {digest.updated.length > 0 && <h3 className="text-xs font-semibold uppercase mt-2 mb-1" style={dim}>Updated</h3>}
-                {digest.updated.map((m) => card(m, false))}
-                {changed.length > 0 && (
-                  <button type="button" className={secondary + " mt-2"} style={border} onClick={async () => { await ipc.memoryMarkReviewed(); setOpenKey(null); showToast({ text: "Marked as reviewed." }); void load(); }}>
-                    Mark all as reviewed
-                  </button>
-                )}
-              </>
-            )}
-
-            {tab === "health" && <HealthView saved={listing.saved} renderCard={(m) => card(m, false)} />}
-
-            {tab === "growth" && (
-              <GrowthView
-                saved={listing.saved}
-                inbox={listing.inbox.length}
-                renderCard={(m) => card(m, false)}
-                editingSlug={openKey?.startsWith("s:") ? openKey.slice(2) : null}
-                onToggleEdit={(slug) => setOpenKey(openKey === `s:${slug}` ? null : `s:${slug}`)}
-                onChanged={() => void load()}
-                onOpenMemory={(slug) => {
-                  setTab("all");
-                  setQuery("");
-                  setOpenKey(`s:${slug}`);
-                }}
-                onOpenWorkspaceNote={(relPath) => {
-                  onClose();
-                  void useStore.getState().openNote(relPath);
-                }}
-                onToast={showToast}
-              />
-            )}
-
-            {tab === "projects" && <ProjectsView saved={listing.saved} renderCard={(m) => card(m, false)} onChanged={() => void load()} />}
-
-            {tab === "all" && (
-              <>
-                <div className="flex gap-2 mb-3">
-                  <input className={field} style={border} aria-label="Search memories" placeholder="Search memories…" value={query} onChange={(e) => setQuery(e.target.value)} />
-                  <button type="button" className={secondary + " shrink-0"} style={border} onClick={() => setCreating(true)}>+ New</button>
-                </div>
-                {creating && <MemoryForm onCreated={() => { setCreating(false); void load(); }} onCancel={() => setCreating(false)} />}
-                {listing.saved.length === 0 && <p className="text-sm" style={dim}>No memories yet. Agents add them over MCP, or import from Claude Code in Settings.</p>}
-                {groupByType(listing.saved.filter((m) => matchesQuery(m, query))).map((g) => (
-                  <div key={g.type} className="mb-3">
-                    <h3 className="text-xs font-semibold uppercase mb-1" style={dim}>{g.label}</h3>
-                    {g.items.map((m) => card(m, false))}
-                  </div>
-                ))}
-              </>
-            )}
-          </>
+        <div className="flex-1" />
+        <button
+          type="button"
+          className={secondary + " inline-flex items-center gap-1.5"}
+          style={border}
+          onClick={() => useStore.getState().openSettings("memory")}
+        >
+          <Icon name="settings" size={13} />
+          Setup & hooks
+        </button>
+        {current && (
+          <button
+            type="button"
+            className={secondary + " inline-flex items-center gap-1.5"}
+            style={border}
+            onClick={onClose}
+          >
+            Back to note
+          </button>
         )}
-        <div role="status" aria-live="polite" className="sticky bottom-0">
-          {toast && (
-            <div className="mt-3 flex items-center gap-3 px-3 py-2 rounded border text-sm shadow" style={{ background: "var(--bg-side)", ...border }}>
-              <span className="flex-1">{toast.text}</span>
-              {toast.undo && (
-                <button
-                  type="button"
-                  className="underline font-medium"
-                  style={{ color: "var(--accent)" }}
-                  onClick={async () => {
-                    const undo = toast.undo!;
-                    showToast();
-                    try {
-                      await undo();
-                      showToast({ text: "Undone." });
-                    } catch (e) {
-                      setErr(friendlyError(e));
-                    }
-                    void load();
-                  }}
-                >
-                  Undo
-                </button>
-              )}
-              <IconButton icon="x" size={14} className="!p-1" label="Dismiss" onClick={() => showToast()} />
+      </div>
+      {err && <div role="alert" className="mb-3 p-2.5 rounded text-sm error-box">{err}</div>}
+      {!listing ? (
+        <div className="text-sm" style={dim}>
+          {err ? (
+            <div className="mt-2">
+              <button type="button" className={primary} style={{ background: "var(--accent)" }} onClick={() => useStore.getState().openSettings("memory")}>
+                Set it up in Settings
+              </button>
             </div>
+          ) : (
+            "Loading…"
           )}
         </div>
+      ) : (
+        <>
+          <div role="tablist" aria-label="Memory views" className="flex flex-wrap items-center gap-1 mb-4">
+            <span className="text-[11px] uppercase tracking-wide mr-1" style={dim}>Review</span>
+            {tabBtn("inbox", "Inbox", listing.inbox.length)}
+            {tabBtn("changes", "What changed", changed.length)}
+            <span className="mx-2 h-4 border-l" style={border} aria-hidden="true" />
+            <span className="text-[11px] uppercase tracking-wide mr-1" style={dim}>Library</span>
+            {tabBtn("all", "All", listing.saved.length)}
+            {tabBtn("projects", "Projects")}
+            {tabBtn("health", "Health")}
+            {tabBtn("growth", "Growth", (digest?.growth_due ? 1 : 0) + (digest?.focus_due ?? 0))}
+          </div>
+
+          {tab === "inbox" && (
+            <>
+              <p className="text-xs mb-3" style={dim}>Things agents want to remember. Nothing here is used until you approve it. Open one to edit it first.</p>
+              {listing.inbox.length === 0 && <p className="text-sm" style={dim}>Nothing waiting.</p>}
+              {listing.inbox.map((i) => card(i.proposal, true, i.existing))}
+            </>
+          )}
+
+          {tab === "changes" && digest && (
+            <>
+              <div className="flex items-center gap-2 text-xs mb-3" style={dim}>
+                <span>
+                  {digest.last_review ? `Since your last review on ${new Date(digest.last_review * 1000).toLocaleDateString()}` : "Since the vault was created"}
+                  {digest.stale > 0 && ` · ${digest.stale} not confirmed in 90+ days`}
+                </span>
+                <label className="ml-auto">Remind me{" "}
+                  <select
+                    className="bg-transparent border rounded px-1"
+                    style={border}
+                    value={digest.digest_days}
+                    onChange={async (e) => { await ipc.memorySetDigestDays(Number(e.target.value)); void load(); }}
+                  >
+                    <option value={1}>daily</option>
+                    <option value={7}>weekly</option>
+                    <option value={30}>monthly</option>
+                    <option value={0}>never</option>
+                  </select>
+                </label>
+              </div>
+              {digest.always.length > 0 && (
+                <div className="mb-3 p-2.5 rounded text-sm" style={{ background: "var(--bg-hover)" }}>Watch-outs changed: <strong>{digest.always.join(", ")}</strong></div>
+              )}
+              {changed.length === 0 && <p className="text-sm" style={dim}>No changes since your last review.</p>}
+              {digest.new.length > 0 && <h3 className="text-xs font-semibold uppercase mt-2 mb-1" style={dim}>New</h3>}
+              {digest.new.map((m) => card(m, false))}
+              {digest.updated.length > 0 && <h3 className="text-xs font-semibold uppercase mt-2 mb-1" style={dim}>Updated</h3>}
+              {digest.updated.map((m) => card(m, false))}
+              {changed.length > 0 && (
+                <button type="button" className={secondary + " mt-2"} style={border} onClick={async () => { await ipc.memoryMarkReviewed(); setOpenKey(null); showToast({ text: "Marked as reviewed." }); void load(); }}>
+                  Mark all as reviewed
+                </button>
+              )}
+            </>
+          )}
+
+          {tab === "health" && <HealthView saved={listing.saved} renderCard={(m) => card(m, false)} />}
+
+          {tab === "growth" && (
+            <GrowthView
+              saved={listing.saved}
+              inbox={listing.inbox.length}
+              renderCard={(m) => card(m, false)}
+              editingSlug={openKey?.startsWith("s:") ? openKey.slice(2) : null}
+              onToggleEdit={(slug) => setOpenKey(openKey === `s:${slug}` ? null : `s:${slug}`)}
+              onChanged={() => void load()}
+              onOpenMemory={(slug) => {
+                setMemoryTab("all");
+                setQuery("");
+                setOpenKeyState({ forFocus: null, key: `s:${slug}` });
+              }}
+              onOpenWorkspaceNote={(relPath) => {
+                void useStore.getState().openNote(relPath);
+              }}
+              onToast={showToast}
+            />
+          )}
+
+          {tab === "projects" && <ProjectsView saved={listing.saved} renderCard={(m) => card(m, false)} onChanged={() => void load()} />}
+
+          {tab === "all" && (
+            <>
+              <div className="flex gap-2 mb-3">
+                <input className={field} style={border} aria-label="Search memories" placeholder="Search memories…" value={query} onChange={(e) => setQuery(e.target.value)} />
+                <button type="button" className={secondary + " shrink-0"} style={border} onClick={() => setCreating(true)}>+ New</button>
+              </div>
+              {creating && <MemoryForm onCreated={() => { setCreating(false); void load(); }} onCancel={() => setCreating(false)} />}
+              {listing.saved.length === 0 && <p className="text-sm" style={dim}>No memories yet. Agents add them over MCP, or import from Claude Code in Settings.</p>}
+              {groupByType(listing.saved.filter((m) => matchesQuery(m, query))).map((g) => (
+                <div key={g.type} className="mb-3">
+                  <h3 className="text-xs font-semibold uppercase mb-1" style={dim}>{g.label}</h3>
+                  {g.items.map((m) => card(m, false))}
+                </div>
+              ))}
+            </>
+          )}
+        </>
+      )}
+      <div role="status" aria-live="polite" className="sticky bottom-4">
+        {toast && (
+          <div className="mt-4 flex items-center gap-3 px-3 py-2 rounded-lg border text-sm shadow-lg" style={{ background: "var(--bg-side)", ...border }}>
+            <span className="flex-1">{toast.text}</span>
+            {toast.undo && (
+              <button
+                type="button"
+                className="underline font-medium"
+                style={{ color: "var(--accent)" }}
+                onClick={async () => {
+                  const undo = toast.undo!;
+                  showToast();
+                  try {
+                    await undo();
+                    showToast({ text: "Undone." });
+                  } catch (e) {
+                    setErr(friendlyError(e));
+                  }
+                  void load();
+                }}
+              >
+                Undo
+              </button>
+            )}
+            <IconButton icon="x" size={14} className="!p-1" label="Dismiss" onClick={() => showToast()} />
+          </div>
+        )}
       </div>
     </div>
   );

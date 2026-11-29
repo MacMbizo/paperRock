@@ -1,5 +1,5 @@
 import { useStore } from "../store";
-import { Icon } from "./icons";
+import { Icon, IconButton } from "./icons";
 
 const stem = (p: string) => p.split("/").pop()!.replace(/\.md$/, "");
 
@@ -8,13 +8,24 @@ export function TabBar() {
   const tabs = useStore((s) => s.tabs);
   const current = useStore((s) => s.current);
   const split = useStore((s) => s.split);
+  const sidebarOpen = useStore((s) => s.sidebarOpen);
+  const toggleSidebar = useStore((s) => s.toggleSidebar);
   const openNote = useStore((s) => s.openNote);
   const closeTab = useStore((s) => s.closeTab);
   const openSplit = useStore((s) => s.openSplit);
-  if (tabs.length === 0) return null;
+  if (tabs.length === 0 && sidebarOpen) return null;
 
   return (
-    <div className="flex overflow-x-auto border-b shrink-0" style={{ borderColor: "var(--border)", background: "var(--bg-side)" }} role="tablist">
+    <div className="flex items-center overflow-x-auto border-b shrink-0" style={{ borderColor: "var(--border)", background: "var(--bg-side)" }} role="tablist">
+      {!sidebarOpen && (
+        <IconButton
+          icon="panelLeft"
+          size={14}
+          className="!p-1.5 mx-1 shrink-0"
+          label="Show sidebar (Ctrl+\)"
+          onClick={toggleSidebar}
+        />
+      )}
       {tabs.map((p) => {
         const active = p === current;
         return (

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { joinFrontmatter, splitFrontmatter } from "../lib/frontmatter";
+import { DEFAULT_SPLIT_RATIO } from "../lib/layout";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { useStore } from "../store";
 import { IconButton } from "./icons";
@@ -15,6 +16,8 @@ const dim = { color: "var(--fg-dim)" } as const;
  */
 export function SplitPane({ path }: { path: string }) {
   const current = useStore((s) => s.current);
+  const splitRatio = useStore((s) => s.splitRatio);
+  const setSplitRatio = useStore((s) => s.setSplitRatio);
   const openLink = useStore((s) => s.openLink);
   const closeSplit = useStore((s) => s.closeSplit);
   const openNote = useStore((s) => s.openNote);
@@ -22,6 +25,8 @@ export function SplitPane({ path }: { path: string }) {
 
   const [loadKey, setLoadKey] = useState(0);
   const [err, setErr] = useState<string | null>(null);
+  const asideRef = useRef<HTMLElement>(null);
+  const dragging = useRef(false);
   const data = useRef<Record<string, unknown>>({});
   const body = useRef("");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -63,7 +68,32 @@ export function SplitPane({ path }: { path: string }) {
   const title = path.split("/").pop()!.replace(/\.md$/, "");
 
   return (
-    <aside className="w-1/2 min-w-0 border-l flex flex-col" style={{ borderColor: "var(--border)" }}>
+    <aside
+      ref={asideRef}
+      className="relative shrink-0 min-w-0 border-l flex flex-col"
+      style={{ width: `${Math.round(splitRatio * 1000) / 10}%`, borderColor: "var(--border)" }}
+    >
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize split pane"
+        title="Drag to resize · Double-click to reset"
+        className="absolute left-0 top-0 bottom-0 w-1.5 -ml-0.5 cursor-col-resize z-10 hover:bg-[var(--accent)]/40"
+        onDoubleClick={() => setSplitRatio(DEFAULT_SPLIT_RATIO)}
+        onPointerDown={(e) => {
+          dragging.current = true;
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          if (!dragging.current) return;
+          const parentRect = asideRef.current?.parentElement?.getBoundingClientRect();
+          if (!parentRect || parentRect.width <= 0) return;
+          setSplitRatio((parentRect.right - e.clientX) / parentRect.width);
+        }}
+        onPointerUp={() => {
+          dragging.current = false;
+        }}
+      />
       <div className="flex items-center gap-2 px-4 py-1.5 text-xs border-b shrink-0" style={{ borderColor: "var(--border)", background: "var(--bg-side)", ...dim }}>
         <span className="truncate flex-1" title={path}>Split · {title}</span>
         <button

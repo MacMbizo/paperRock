@@ -17,9 +17,12 @@ import { MemoryPanel } from "./components/MemoryPanel";
 import { BatchOrganise } from "./components/BatchOrganise";
 import { ToastHost } from "./components/ToastHost";
 import { Icon } from "./components/icons";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "./store";
 import type { TreeNode, WorkspaceChanged } from "./lib/ipc";
+import { DEFAULT_SIDEBAR_WIDTH } from "./lib/layout";
+import { extractOutline, wordStats } from "./lib/outline";
+import { useDismiss } from "./lib/useDismiss";
 
 function hasSchema(nodes: TreeNode[], path: string): boolean {
   for (const n of nodes) {
@@ -40,13 +43,19 @@ export default function App() {
     graph,
     split,
     data,
+    body,
     saveState,
     externalChange,
+    sidebarOpen,
+    sidebarWidth,
+    toggleSidebar,
+    setSidebarWidth,
     closeTab,
     openSplit,
     aiSettingsOpen,
     setAiSettingsOpen,
     memoryOpen,
+    openMemory,
     setMemoryOpen,
     initWorkspace,
     refresh,
@@ -62,6 +71,9 @@ export default function App() {
   const [historyFor, setHistoryFor] = useState<string | null>(null);
   const [propsFor, setPropsFor] = useState<string | null>(null);
   const [aiFor, setAiFor] = useState<string | null>(null);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const outlineRef = useDismiss(outlineOpen, () => setOutlineOpen(false));
+  const sidebarDragging = useRef(false);
 
   useEffect(() => {
     void initWorkspace();
@@ -91,17 +103,32 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === "w" && current) {
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === "w" && current) {
         e.preventDefault();
-        closeTab(current);
-      } else if (mod && e.key.toLowerCase() === "s" && current) {
+        void closeTab(current);
+      } else if (key === "s" && current) {
         e.preventDefault();
         void saveNow();
+      } else if (e.key === "\\") {
+        e.preventDefault();
+        toggleSidebar();
+      } else if (e.shiftKey && key === "m") {
+        e.preventDefault();
+        if (useStore.getState().memoryOpen) setMemoryOpen(false);
+        else void openMemory();
+      } else if (e.key === ",") {
+        e.preventDefault();
+        setAiSettingsOpen(true);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [current, closeTab, saveNow]);
+  }, [current, closeTab, saveNow, toggleSidebar, openMemory, setMemoryOpen, setAiSettingsOpen]);
+
+  const outline = useMemo(() => (current ? extractOutline(body) : []), [current, body]);
+  const stats = useMemo(() => (current ? wordStats(body) : { words: 0, minutes: 0 }), [current, body]);
 
   const parent = current?.includes("/") ? current.slice(0, current.lastIndexOf("/")) : null;
   const parentIsCollection = !!parent && hasSchema(tree, parent);
@@ -111,14 +138,48 @@ export default function App() {
   const aiOpen = current !== null && aiFor === current;
   const historyOpen = current !== null && historyFor === current;
 
+  const scrollToHeading = (index: number) => {
+    setOutlineOpen(false);
+    const headings = document.querySelectorAll("main .editor .ProseMirror h1, main .editor .ProseMirror h2, main .editor .ProseMirror h3");
+    const target = headings.item(index);
+    if (target instanceof HTMLElement) {
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
   return (
     <div className="flex h-full">
-      <Sidebar />
+      {sidebarOpen && (
+        <>
+          <Sidebar width={sidebarWidth} />
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+            title="Drag to resize · Double-click to reset"
+            className="w-1 -ml-0.5 shrink-0 cursor-col-resize z-10 hover:bg-[var(--accent)]/40"
+            onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+            onPointerDown={(e) => {
+              sidebarDragging.current = true;
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              if (!sidebarDragging.current) return;
+              setSidebarWidth(e.clientX);
+            }}
+            onPointerUp={() => {
+              sidebarDragging.current = false;
+            }}
+          />
+        </>
+      )}
       <div className="flex-1 flex flex-col min-w-0">
         <TabBar />
         <div className="flex-1 flex min-h-0">
           <main className="flex-1 overflow-y-auto min-w-0">
-            {!workspace ? (
+            {memoryOpen ? (
+              <MemoryPanel onClose={() => setMemoryOpen(false)} />
+            ) : !workspace ? (
               <div className="h-full flex flex-col items-center justify-center gap-3">
                 <h1 className="text-3xl font-bold">paperRock</h1>
                 <p style={{ color: "var(--fg-dim)" }}>Open a folder of markdown files to begin.</p>
@@ -159,6 +220,47 @@ export default function App() {
                   </div>
                   <div className="flex-1" />
                   <div className="flex items-center gap-0.5 flex-wrap">
+                    {outline.length >= 2 && (
+                      <div ref={outlineRef} className="relative">
+                        <button
+                          type="button"
+                          aria-expanded={outlineOpen}
+                          aria-haspopup="menu"
+                          className={utilBtn}
+                          style={{
+                            color: outlineOpen ? "var(--fg)" : "var(--fg-dim)",
+                            background: outlineOpen ? "var(--bg-hover)" : undefined,
+                          }}
+                          onClick={() => setOutlineOpen((o) => !o)}
+                        >
+                          <Icon name="list" size={13} />
+                          Outline
+                        </button>
+                        {outlineOpen && (
+                          <div
+                            role="menu"
+                            className="absolute right-0 z-40 mt-1 w-64 max-h-72 overflow-y-auto rounded-lg border py-1 shadow-lg text-xs"
+                            style={{ background: "var(--bg)", borderColor: "var(--border)" }}
+                          >
+                            {outline.map((h) => (
+                              <button
+                                key={`${h.index}:${h.text}`}
+                                type="button"
+                                role="menuitem"
+                                className="block w-full truncate py-1 pr-3 text-left hover:bg-[var(--bg-hover)]"
+                                style={{
+                                  paddingLeft: 10 + (h.level - 1) * 12,
+                                  fontWeight: h.level === 1 ? 600 : 400,
+                                }}
+                                onClick={() => scrollToHeading(h.index)}
+                              >
+                                {h.text}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     <button
                       type="button"
                       className={utilBtn}
@@ -233,6 +335,11 @@ export default function App() {
                 <Properties expanded={propsExpanded} onToggle={() => setPropsFor(propsExpanded ? null : current)} />
                 {aiOpen && <AiPanel notePath={current} onClose={() => setAiFor(null)} />}
                 <Editor key={current} />
+                {stats.words > 0 && (
+                  <div className="mt-6 text-xs" style={{ color: "var(--fg-dim)" }}>
+                    {stats.words} {stats.words === 1 ? "word" : "words"} · {stats.minutes} min read
+                  </div>
+                )}
                 <Backlinks path={current} />
               </div>
             )}
@@ -243,7 +350,6 @@ export default function App() {
       <CommandPalette />
       <ToastHost />
       <DialogHost />
-      {memoryOpen && <MemoryPanel onClose={() => setMemoryOpen(false)} />}
       {aiSettingsOpen && <SettingsDialog onClose={() => setAiSettingsOpen(false)} />}
     </div>
   );

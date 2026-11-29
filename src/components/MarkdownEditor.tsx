@@ -2,9 +2,11 @@ import { useEffect, useRef } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import Placeholder from "@tiptap/extension-placeholder";
 import { baseExtensions } from "../lib/editor-extensions";
+import { SlashCommand } from "../lib/slash";
 import { WikiSuggest } from "../lib/wikisuggest";
 import type { TreeNode } from "../lib/ipc";
 import { useStore } from "../store";
+import { EditorToolbar } from "./EditorToolbar";
 
 const notePaths = (nodes: TreeNode[]): string[] => nodes.flatMap((n) => (n.is_dir ? notePaths(n.children) : [n.path]));
 
@@ -30,8 +32,9 @@ export function MarkdownEditor({ getInitial, resetKey, onChange, onOpenLink }: P
   const editor = useEditor({
     extensions: [
       ...baseExtensions(),
-      Placeholder.configure({ placeholder: "Start writing…" }),
+      Placeholder.configure({ placeholder: "Start writing, or type / for commands…" }),
       WikiSuggest.configure({ getPaths: () => notePaths(useStore.getState().tree) }),
+      SlashCommand,
     ],
     content: getInitial(),
     onUpdate: ({ editor }) => {
@@ -53,6 +56,7 @@ export function MarkdownEditor({ getInitial, resetKey, onChange, onOpenLink }: P
         if (el) onOpenLink(el.getAttribute("data-wikilink") ?? "");
       }}
     >
+      <EditorToolbar editor={editor} />
       <EditorContent editor={editor} />
     </div>
   );

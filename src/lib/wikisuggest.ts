@@ -1,4 +1,5 @@
 import { Extension } from "@tiptap/core";
+import { PluginKey } from "@tiptap/pm/state";
 import Suggestion from "@tiptap/suggestion";
 import { suggestTargets, type Suggestion as Item } from "./links";
 
@@ -17,6 +18,7 @@ export const WikiSuggest = Extension.create<{ getPaths: () => string[] }>({
     const getPaths = this.options.getPaths;
     return [
       Suggestion<Item, Item>({
+        pluginKey: new PluginKey("wikiSuggest"),
         editor: this.editor,
         char: "[[",
         allowSpaces: true,
