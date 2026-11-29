@@ -107,7 +107,7 @@ export function IdeHubSettings() {
         )}
       </div>
       <p className="text-xs mb-2.5" style={dim}>
-        Register <span className="font-mono">paperrock-memory</span> in one click so Antigravity, Gemini CLI, Cursor, Windsurf, VS Code, Codex, and Claude Code share the same central vault and skills bank.
+        Register <span className="font-mono">paperrock-memory</span> in one click so Antigravity, Gemini CLI, Cursor, Windsurf, VS Code, Trae AI, Codex, and Claude Code share the same central vault and skills bank.
       </p>
 
       <div className="flex flex-wrap items-center gap-3 mb-2.5 text-xs">

@@ -25,7 +25,7 @@ Every coding assistant asks you to maintain separate instruction files (`CLAUDE.
 
 **paperRock** replaces fragmented per-project prompt files with one **central, plain-markdown vault and skills bank**:
 
-- Capture decisions, preferences, corrections, project context, and lessons **once** — whether from you directly or over MCP from Claude Code, Antigravity, Gemini CLI, Cursor, Windsurf, VS Code, or Codex.
+- Capture decisions, preferences, corrections, project context, and lessons **once** — whether from you directly or over MCP from Claude Code, Antigravity, Gemini CLI, Cursor, Windsurf, VS Code, Trae AI, or Codex.
 - Surface the right rules automatically at session start via **`memory_briefing`** (project-scoped and domain-focused) and semantic/keyword **`memory_recall`**.
 - Synthesize recurring lessons into reusable **`SKILL.md` playbooks**, cross-link decisions to skills, detect contradictions across tools, and keep everything versioned locally in Git.
 
@@ -35,7 +35,7 @@ Every coding assistant asks you to maintain separate instruction files (`CLAUDE.
 
 ```mermaid
 flowchart LR
-  IDEs["IDEs and CLIs (Antigravity, Claude Code, Gemini CLI, Cursor, Windsurf, VS Code, Codex)"] -->|"stdio JSON-RPC (MCP)"| MCP["paperrock-mcp Binary"]
+  IDEs["IDEs and CLIs (Antigravity, Claude Code, Gemini CLI, Cursor, Windsurf, VS Code, Trae AI, Codex)"] -->|"stdio JSON-RPC (MCP)"| MCP["paperrock-mcp Binary"]
   App["paperRock Desktop App (Tauri 2 + React 19)"] -->|"Direct Read / Write + Git Snapshots"| Vault["Central Markdown Vault (paperRock-memory)"]
   MCP -->|"Briefings, Recall, Remember, Skills"| Vault
   Vault -.->|"Optional Toggle"| Notes["Local Markdown Notes Workspace"]
@@ -62,7 +62,7 @@ flowchart LR
 - **Structured Management at Scale**: Automatic classification into 10 domain categories (`UI & Design`, `AI & Agents`, `Backend & APIs`, `Architecture & Review`, `Testing & QA`, `Security & Compliance`, `DevOps & Cloud`, `Data & Research`, `Product & Marketing`, `General`), pinning (`★`), slug rename with automatic memory link rewriting, and bulk operations.
 
 ### Multi-IDE Continuity & Governance
-- **Universal Multi-IDE MCP Setup Hub**: Inspects and configures 7 clients in one click with one-time `.paperrock-backup` safety backups and atomic writes.
+- **Universal Multi-IDE MCP Setup Hub**: Inspects and configures 8 clients in one click with one-time `.paperrock-backup` safety backups and atomic writes.
 - **Domain-Aware Briefings & Live Previewer**: Focus `memory_briefing(project, domain)` on specific areas (e.g., `mobile, pwa`, `security`) and inspect the exact markdown + token estimate before any agent sees it.
 - **Cross-Agent Activity Timeline**: Filterable unified feed showing which assistant (`Claude Code`, `Antigravity`, `Gemini CLI`, `Cursor`, `Synthesized`, `You`) contributed which decision, skill, or vault snapshot.
 - **Contradiction Guard & 1-Click Supersede**: Detects opposing guidance (`X over Y` vs `Y over X`, `always` vs `never` on overlapping scopes), warns agents via MCP on save, and resolves conflicts side-by-side by merging linked skills and archiving the superseded note to `_trash/`.
@@ -84,6 +84,7 @@ Manage registrations from **Settings → Agent memory → Connected IDEs & Agent
 | **Cursor** | JSON (`mcpServers`) | `~/.cursor/mcp.json` | 1-click Connect / Update / Disconnect |
 | **Windsurf** | JSON (`mcpServers`) | `~/.codeium/windsurf/mcp_config.json` | 1-click Connect / Update / Disconnect |
 | **VS Code** | JSON (`servers`, `type: stdio`) | `%APPDATA%/Code/User/mcp.json` *(Win)* / OS User config | 1-click Connect / Update / Disconnect |
+| **Trae AI** | JSON (`mcpServers`) | `%APPDATA%/Trae/User/mcp.json` *(Win)* / OS User config | 1-click Connect / Update / Disconnect |
 | **OpenAI Codex CLI** | TOML guarded block | `~/.codex/config.toml` | 1-click Connect / Update / Disconnect |
 | **Claude Code** | CLI + Hooks + `CLAUDE.md` | `~/.claude.json` & `~/.claude/settings.json` | Guided CLI + Hook Installer |
 

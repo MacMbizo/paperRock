@@ -47,9 +47,22 @@ const CLIENTS: &[ClientDef] = &[
     ClientDef { id: "cursor", name: "Cursor", format: Format::JsonServers("mcpServers") },
     ClientDef { id: "windsurf", name: "Windsurf", format: Format::JsonServers("mcpServers") },
     ClientDef { id: "vscode", name: "VS Code", format: Format::VsCodeStdio },
+    ClientDef { id: "trae", name: "Trae AI", format: Format::JsonServers("mcpServers") },
     ClientDef { id: "codex", name: "OpenAI Codex CLI", format: Format::CodexToml },
     ClientDef { id: "claude-code", name: "Claude Code", format: Format::ClaudeCli },
 ];
+
+fn roaming_config_base(home: &Path, appdata: Option<&Path>) -> PathBuf {
+    if cfg!(windows) {
+        appdata
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"))
+    } else if cfg!(target_os = "macos") {
+        home.join("Library").join("Application Support")
+    } else {
+        home.join(".config")
+    }
+}
 
 fn fwd(s: &str) -> String {
     s.replace('\\', "/").trim_end_matches('/').to_string()
@@ -91,16 +104,15 @@ fn client_paths(home: &Path, appdata: Option<&Path>, id: &str) -> (PathBuf, bool
             (p, det)
         }
         "vscode" => {
-            let base = if cfg!(windows) {
-                appdata.map(PathBuf::from).unwrap_or_else(|| home.join("AppData").join("Roaming"))
-            } else if cfg!(target_os = "macos") {
-                home.join("Library").join("Application Support")
-            } else {
-                home.join(".config")
-            };
-            let user_dir = base.join("Code").join("User");
+            let user_dir = roaming_config_base(home, appdata).join("Code").join("User");
             let p = user_dir.join("mcp.json");
             let det = p.is_file() || user_dir.is_dir();
+            (p, det)
+        }
+        "trae" => {
+            let user_dir = roaming_config_base(home, appdata).join("Trae").join("User");
+            let p = user_dir.join("mcp.json");
+            let det = p.is_file() || user_dir.is_dir() || home.join(".trae").is_dir();
             (p, det)
         }
         "codex" => {
@@ -471,6 +483,21 @@ mod tests {
         let vs_json: Value = serde_json::from_str(&fs::read_to_string(&vs.config_path).unwrap()).unwrap();
         assert_eq!(vs_json["servers"][SERVER_NAME]["type"], "stdio");
         assert_eq!(vs_json["servers"][SERVER_NAME]["args"], json!(["--vault", "C:/Users/Me/paperRock-memory", "--trust", "local"]));
+
+        // Trae AI uses "mcpServers" under Roaming/Trae/User/mcp.json (preserve unrelated fields/servers)
+        let trae_cfg = appdata.join("Trae/User/mcp.json");
+        fs::create_dir_all(trae_cfg.parent().unwrap()).unwrap();
+        fs::write(&trae_cfg, r#"{"mcpServers":{"existing":{"command":"npx","fromGalleryId":"1"}}}"#).unwrap();
+        let tr = install_client(&home, Some(&appdata), "trae", exe, vault, false).unwrap();
+        assert_eq!(tr.status, "current");
+        let tr_json: Value = serde_json::from_str(&fs::read_to_string(&trae_cfg).unwrap()).unwrap();
+        assert_eq!(tr_json["mcpServers"]["existing"]["fromGalleryId"], "1");
+        assert_eq!(tr_json["mcpServers"][SERVER_NAME]["command"], "C:/Apps/paperrock-mcp.exe");
+        let tr_rm = remove_client(&home, Some(&appdata), "trae", exe, vault, false).unwrap();
+        assert_eq!(tr_rm.status, "none");
+        let tr_after: Value = serde_json::from_str(&fs::read_to_string(&trae_cfg).unwrap()).unwrap();
+        assert!(tr_after["mcpServers"].get(SERVER_NAME).is_none());
+        assert_eq!(tr_after["mcpServers"]["existing"]["command"], "npx");
 
         // Codex TOML marked block preserves existing user config
         let codex_cfg = home.join(".codex/config.toml");
