@@ -128,6 +128,12 @@ mod tests {
             tags: vec![],
             updates: String::new(),
             trigger: String::new(),
+            status: String::new(),
+            review_on: String::new(),
+            linked: vec![],
+            nudge: String::new(),
+            cue: String::new(),
+            file_globs: vec![],
             body: body.into(),
         }
     }
@@ -165,6 +171,8 @@ mod tests {
         assert_eq!(local_embed_settings(&d).unwrap().embed_model, "nomic-embed-text");
         write(r#"{"embed_provider":"openai","openai_url":"https://api.openai.com/v1"}"#);
         assert!(local_embed_settings(&d).is_none(), "never send memories to a cloud embedding service");
+        write(r#"{"embed_provider":"gemini","embed_model":"gemini-embedding-001"}"#);
+        assert!(local_embed_settings(&d).is_none(), "never send memories to Gemini embeddings");
         write(r#"{"embed_provider":"ollama","ollama_url":"http://192.168.1.50:11434"}"#);
         assert!(local_embed_settings(&d).is_none(), "a remote Ollama is not this machine");
         write("not json");

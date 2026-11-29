@@ -1,4 +1,4 @@
-//! AI provider layer: builds requests, calls Claude (Messages API) or Ollama, parses a `Proposal`.
+//! AI provider layer: builds requests, calls Claude, Gemini, OpenAI-compatible APIs or Ollama, parses a `Proposal`.
 //! Request building and response parsing are pure functions so they can be unit tested offline.
 
 use serde::{Deserialize, Serialize};
@@ -10,14 +10,15 @@ pub const MAX_CHARS: usize = 60_000;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    /// "claude", "openai" (any OpenAI-compatible API) or "ollama"
+    /// "claude", "gemini", "openai" (any OpenAI-compatible API) or "ollama"
     pub provider: String,
     pub claude_model: String,
+    pub gemini_model: String,
     pub ollama_url: String,
     pub ollama_model: String,
     pub openai_url: String,
     pub openai_model: String,
-    /// embeddings for semantic search: "ollama" or "openai" (Claude has no embeddings API)
+    /// embeddings for semantic search: "ollama", "gemini" or "openai" (Claude has no embeddings API)
     pub embed_provider: String,
     pub embed_model: String,
 }
@@ -27,6 +28,7 @@ impl Default for Settings {
         Settings {
             provider: "claude".into(),
             claude_model: "claude-sonnet-5-5".into(),
+            gemini_model: "gemini-2.5-flash".into(),
             ollama_url: "http://localhost:11434".into(),
             ollama_model: "llama3.1".into(),
             openai_url: "https://api.openai.com/v1".into(),
@@ -161,6 +163,7 @@ pub fn clean(mut p: Proposal, categories: &[String]) -> Proposal {
 pub fn key_account(s: &Settings) -> Option<String> {
     match s.provider.as_str() {
         "ollama" => None,
+        "gemini" => Some("gemini-api-key".into()),
         "openai" => Some(format!("openai:{}", host_of(&s.openai_url))),
         _ => Some("anthropic-api-key".into()),
     }
@@ -176,13 +179,73 @@ pub fn host_of(url: &str) -> String {
         .to_lowercase()
 }
 
-/// Environment variable consulted when no key is stored.
-pub fn key_env(s: &Settings) -> Option<&'static str> {
+/// Environment variables consulted (in order) when no key is stored in the credential store.
+pub fn key_envs(s: &Settings) -> &'static [&'static str] {
     match s.provider.as_str() {
-        "claude" => Some("ANTHROPIC_API_KEY"),
-        "openai" if host_of(&s.openai_url) == "api.openai.com" => Some("OPENAI_API_KEY"),
-        _ => None,
+        "claude" => &["ANTHROPIC_API_KEY"],
+        "gemini" => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        "openai" if host_of(&s.openai_url) == "api.openai.com" => &["OPENAI_API_KEY"],
+        "openai" if host_of(&s.openai_url) == "generativelanguage.googleapis.com" => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        _ => &[],
     }
+}
+
+/// Primary environment variable consulted when no key is stored.
+#[allow(dead_code)]
+pub fn key_env(s: &Settings) -> Option<&'static str> {
+    key_envs(s).first().copied()
+}
+
+pub(crate) fn gemini_model_id(model: &str) -> &str {
+    let m = model.trim();
+    m.strip_prefix("models/").unwrap_or(m)
+}
+
+pub fn gemini_body(system: &str, user: &str, schema: &Value) -> Value {
+    // Do not set maxOutputTokens or temperature: thinking models share maxOutputTokens with thoughts.
+    json!({
+        "systemInstruction": { "parts": [{ "text": system }] },
+        "contents": [{ "role": "user", "parts": [{ "text": user }] }],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseJsonSchema": schema
+        }
+    })
+}
+
+pub fn parse_gemini_text(resp: &Value) -> Result<String, String> {
+    if let Some(err) = resp.get("error") {
+        return Err(format!("Gemini API error: {}", api_error_message(err)));
+    }
+    let Some(candidate) = resp.get("candidates").and_then(|c| c.get(0)) else {
+        if let Some(reason) = resp.pointer("/promptFeedback/blockReason").and_then(|r| r.as_str()) {
+            return Err(format!("Gemini blocked this request ({reason})"));
+        }
+        return Err("no candidates in Gemini response".into());
+    };
+    match candidate.get("finishReason").and_then(|f| f.as_str()) {
+        Some("MAX_TOKENS") => return Err("response was cut off (MAX_TOKENS)".into()),
+        Some(r @ ("SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII")) => {
+            return Err(format!("Gemini blocked this note ({r})"));
+        }
+        _ => {}
+    }
+    let text: String = candidate
+        .pointer("/content/parts")
+        .and_then(|p| p.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|p| p.get("thought").and_then(|t| t.as_bool()) != Some(true))
+        .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+        .collect();
+    if text.trim().is_empty() {
+        return Err("no text in Gemini response".into());
+    }
+    Ok(text)
+}
+
+pub fn parse_gemini(resp: &Value) -> Result<Proposal, String> {
+    parse_gemini_text(resp).and_then(|t| parse_proposal(&t))
 }
 
 pub fn openai_body(model: &str, system: &str, user: &str) -> Value {
@@ -221,7 +284,7 @@ pub fn parse_openai(resp: &Value) -> Result<Proposal, String> {
     parse_proposal(text)
 }
 
-/// Model ids from a provider's list endpoint: Claude/OpenAI use `data[].id`, Ollama uses `models[].name`.
+/// Model ids from a provider's list endpoint: Claude/OpenAI use `data[].id`, Ollama/Gemini use `models[]`.
 pub fn parse_model_list(resp: &Value) -> Result<Vec<String>, String> {
     if let Some(err) = resp.get("error") {
         return Err(format!("could not list models: {}", api_error_message(err)));
@@ -229,10 +292,19 @@ pub fn parse_model_list(resp: &Value) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = if let Some(d) = resp.get("data").and_then(|d| d.as_array()) {
         d.iter()
             .filter_map(|m| m.get("id").and_then(|i| i.as_str()))
-            .map(|id| id.trim_start_matches("models/").to_string())
+            .map(|id| id.strip_prefix("models/").unwrap_or(id).to_string())
             .collect()
     } else if let Some(m) = resp.get("models").and_then(|m| m.as_array()) {
-        m.iter().filter_map(|m| m.get("name").or_else(|| m.get("model")).and_then(|i| i.as_str())).map(String::from).collect()
+        m.iter()
+            .filter(|m| match m.get("supportedGenerationMethods").and_then(|v| v.as_array()) {
+                Some(methods) => methods
+                    .iter()
+                    .any(|x| matches!(x.as_str(), Some("generateContent" | "embedContent" | "batchEmbedContents"))),
+                None => true,
+            })
+            .filter_map(|m| m.get("name").or_else(|| m.get("model")).and_then(|i| i.as_str()))
+            .map(|id| id.strip_prefix("models/").unwrap_or(id).to_string())
+            .collect()
     } else {
         return Err("unexpected model list response".into());
     };
@@ -245,6 +317,10 @@ pub async fn list_models(settings: &Settings, api_key: Option<String>) -> Result
     let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
     let req = match settings.provider.as_str() {
         "ollama" => client.get(format!("{}/api/tags", settings.ollama_url.trim_end_matches('/'))),
+        "gemini" => {
+            let k = api_key.ok_or("set an API key first to list models")?;
+            client.get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000").header("x-goog-api-key", k)
+        }
         "openai" => {
             let r = client.get(format!("{}/models", settings.openai_url.trim_end_matches('/')));
             match api_key {
@@ -265,6 +341,32 @@ pub async fn list_models(settings: &Settings, api_key: Option<String>) -> Result
         .await
         .map_err(|e| e.to_string())?;
     parse_model_list(&resp)
+}
+
+async fn call_gemini_generate(
+    client: &reqwest::Client,
+    model: &str,
+    api_key: Option<String>,
+    system: &str,
+    user: &str,
+    schema: &Value,
+) -> Result<Value, String> {
+    let key = api_key.ok_or("no Gemini API key set (open AI settings)")?;
+    let model = gemini_model_id(model);
+    if model.is_empty() {
+        return Err("no Gemini model selected (open AI settings)".into());
+    }
+    let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
+    client
+        .post(url)
+        .header("x-goog-api-key", key)
+        .json(&gemini_body(system, user, schema))
+        .send()
+        .await
+        .map_err(|e| format!("could not reach the Gemini API: {e}"))?
+        .json()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 pub async fn propose(
@@ -299,6 +401,9 @@ pub async fn propose(
             .await
             .map_err(|e| e.to_string())?;
         parse_ollama(&resp)?
+    } else if settings.provider == "gemini" {
+        let resp = call_gemini_generate(&client, &settings.gemini_model, api_key, system_prompt(), &user, &proposal_schema()).await?;
+        parse_gemini(&resp)?
     } else if settings.provider == "openai" {
         let key = api_key.ok_or("no API key set for this provider (open AI settings)")?;
         let url = format!("{}/chat/completions", settings.openai_url.trim_end_matches('/'));
@@ -359,6 +464,10 @@ pub async fn complete_json(settings: &Settings, api_key: Option<String>, system:
             return Err(format!("Ollama error: {err}"));
         }
         return resp.pointer("/message/content").and_then(|c| c.as_str()).map(String::from).ok_or_else(|| "no content in Ollama response".to_string());
+    }
+    if settings.provider == "gemini" {
+        let resp = call_gemini_generate(&client, &settings.gemini_model, api_key, system, user, schema).await?;
+        return parse_gemini_text(&resp);
     }
     if settings.provider == "openai" {
         let key = api_key.ok_or("no API key set for this provider (open AI settings)")?;
@@ -506,8 +615,15 @@ mod tests {
     fn parses_model_lists_for_every_provider() {
         let claude = json!({"data":[{"id":"claude-sonnet-5-5"},{"id":"claude-haiku-5-5"}]});
         assert_eq!(parse_model_list(&claude).unwrap(), ["claude-haiku-5-5", "claude-sonnet-5-5"]);
-        let gemini = json!({"data":[{"id":"models/gemini-2.5-flash"}]});
-        assert_eq!(parse_model_list(&gemini).unwrap(), ["gemini-2.5-flash"]);
+        let gemini_openai = json!({"data":[{"id":"models/gemini-2.5-flash"}]});
+        assert_eq!(parse_model_list(&gemini_openai).unwrap(), ["gemini-2.5-flash"]);
+        let gemini_native = json!({"models":[
+            {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent","countTokens"]},
+            {"name":"models/gemini-embedding-001","supportedGenerationMethods":["embedContent","batchEmbedContents"]},
+            {"name":"models/imagen-4.0-generate-001","supportedGenerationMethods":["predict"]},
+            {"name":"models/veo-2.0-generate-001","supportedGenerationMethods":["predictLongRunning"]}
+        ]});
+        assert_eq!(parse_model_list(&gemini_native).unwrap(), ["gemini-2.5-flash", "gemini-embedding-001"]);
         let ollama = json!({"models":[{"name":"llama3.1:8b"},{"name":"qwen3:4b"}]});
         assert_eq!(parse_model_list(&ollama).unwrap(), ["llama3.1:8b", "qwen3:4b"]);
         assert!(parse_model_list(&json!({"error":{"message":"nope"}})).is_err());
@@ -518,13 +634,64 @@ mod tests {
     fn keys_are_scoped_per_provider_host() {
         let mut s = Settings::default();
         assert_eq!(key_account(&s).as_deref(), Some("anthropic-api-key"));
+        assert_eq!(key_envs(&s), ["ANTHROPIC_API_KEY"]);
+        s.provider = "gemini".into();
+        assert_eq!(key_account(&s).as_deref(), Some("gemini-api-key"));
+        assert_eq!(key_env(&s), Some("GEMINI_API_KEY"));
+        assert_eq!(key_envs(&s), ["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
         s.provider = "openai".into();
         assert_eq!(key_account(&s).as_deref(), Some("openai:api.openai.com"));
         assert_eq!(key_env(&s), Some("OPENAI_API_KEY"));
+        s.openai_url = "https://generativelanguage.googleapis.com/v1beta/openai".into();
+        assert_eq!(key_account(&s).as_deref(), Some("openai:generativelanguage.googleapis.com"));
+        assert_eq!(key_envs(&s), ["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
         s.openai_url = "https://api.groq.com/openai/v1/".into();
         assert_eq!(key_account(&s).as_deref(), Some("openai:api.groq.com"));
         assert_eq!(key_env(&s), None);
+        assert!(key_envs(&s).is_empty());
         s.provider = "ollama".into();
         assert_eq!(key_account(&s), None);
+    }
+
+    #[test]
+    fn gemini_body_has_json_schema_and_no_token_cap_or_temperature() {
+        let b = gemini_body("sys", "hi", &proposal_schema());
+        assert_eq!(b["systemInstruction"]["parts"][0]["text"], "sys");
+        assert_eq!(b["contents"][0]["role"], "user");
+        assert_eq!(b["contents"][0]["parts"][0]["text"], "hi");
+        assert_eq!(b["generationConfig"]["responseMimeType"], "application/json");
+        assert_eq!(b["generationConfig"]["responseJsonSchema"]["additionalProperties"], false);
+        assert!(b["generationConfig"].get("maxOutputTokens").is_none());
+        assert!(b["generationConfig"].get("temperature").is_none());
+    }
+
+    #[test]
+    fn parses_gemini_responses_thoughts_blocks_and_errors() {
+        let ok = json!({"candidates":[{"finishReason":"STOP","content":{"parts":[
+            {"thought":true,"text":"thinking..."},
+            {"text":"{\"summary\":\"S\","},
+            {"text":"\"tags\":[\"a\"],\"category\":\"c\"}"}
+        ]}}]});
+        assert_eq!(parse_gemini(&ok).unwrap(), p("S", &["a"], "c"));
+
+        let fenced = json!({"candidates":[{"finishReason":"STOP","content":{"parts":[
+            {"text":"```json\n{\"summary\":\"S\",\"tags\":[],\"category\":\"\"}\n```"}
+        ]}}]});
+        assert_eq!(parse_gemini(&fenced).unwrap().summary, "S");
+
+        assert!(parse_gemini(&json!({"error":{"message":"API key not valid"}})).unwrap_err().contains("API key not valid"));
+        assert!(parse_gemini(&json!({"promptFeedback":{"blockReason":"SAFETY"}})).unwrap_err().contains("SAFETY"));
+        assert!(parse_gemini(&json!({})).unwrap_err().contains("no candidates"));
+        assert!(parse_gemini(&json!({"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"{"}]}}]})).unwrap_err().contains("MAX_TOKENS"));
+        assert!(parse_gemini(&json!({"candidates":[{"finishReason":"SAFETY"}]})).unwrap_err().contains("SAFETY"));
+        assert!(parse_gemini(&json!({"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"only thought"}]}}]})).unwrap_err().contains("no text"));
+    }
+
+    #[test]
+    fn settings_deserialize_without_gemini_model_falls_back_to_default() {
+        let s: Settings = serde_json::from_str(r#"{"provider":"ollama","ollama_model":"llama3.2"}"#).unwrap();
+        assert_eq!(s.provider, "ollama");
+        assert_eq!(s.ollama_model, "llama3.2");
+        assert_eq!(s.gemini_model, "gemini-2.5-flash");
     }
 }

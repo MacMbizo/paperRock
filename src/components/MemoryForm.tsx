@@ -8,13 +8,20 @@ const field = "w-full px-2 py-1 rounded border bg-transparent outline-none text-
 const border = { borderColor: "var(--border)" } as const;
 
 /** Write a memory yourself. It is saved straight away as "user-stated". */
-export function MemoryForm({ scope = "global", type = "preference", onCreated, onCancel }: {
+export function MemoryForm({ scope = "global", type = "preference", initial, heading, hint, onCreated, onCancel }: {
   scope?: string;
   type?: string;
-  onCreated: () => void;
+  initial?: Partial<ipc.NewMemory & { tagText?: string }>;
+  heading?: string;
+  hint?: string;
+  onCreated: (slug: string) => void;
   onCancel: () => void;
 }) {
-  const [f, setF] = useState(() => blankMemory(scope, type));
+  const [f, setF] = useState(() => {
+    const base = blankMemory(scope, type);
+    const merged = { ...base, ...initial };
+    return { ...merged, tagText: initial?.tagText ?? initial?.tags?.join(", ") ?? base.tagText };
+  });
   const [err, setErr] = useState("");
   const set = (patch: Partial<typeof f>) => setF((x) => ({ ...x, ...patch }));
 
@@ -22,8 +29,8 @@ export function MemoryForm({ scope = "global", type = "preference", onCreated, o
     const problem = newMemoryProblem(f);
     if (problem) return setErr(problem);
     try {
-      await ipc.memoryCreate({ ...f, tags: parseTags(f.tagText) });
-      onCreated();
+      const slug = await ipc.memoryCreate({ ...f, tags: parseTags(f.tagText) });
+      onCreated(slug);
     } catch (e) {
       setErr(friendlyError(e));
     }
@@ -31,7 +38,8 @@ export function MemoryForm({ scope = "global", type = "preference", onCreated, o
 
   return (
     <div className="rounded border p-3 mb-3 text-sm" style={border}>
-      <div className="font-medium mb-2">New memory</div>
+      <div className="font-medium mb-1">{heading ?? "New memory"}</div>
+      {hint && <p className="text-xs mb-2" style={dim}>{hint}</p>}
       {err && <div className="mb-2 p-2 rounded text-xs error-box">{err}</div>}
       <div className="grid grid-cols-2 gap-2">
         <label className="text-xs" style={dim}>Name
@@ -73,9 +81,12 @@ export function MemoryForm({ scope = "global", type = "preference", onCreated, o
           </select>
         </label>
       </div>
+      <label className="block text-xs mt-2" style={dim}>Tags (comma separated)
+        <input className={field} style={border} value={f.tagText} onChange={(e) => set({ tagText: e.target.value })} />
+      </label>
       <div className="flex gap-2 mt-3">
-        <button className="px-3 py-1 rounded text-on-accent text-sm" style={{ background: "var(--accent)" }} onClick={submit}>Save</button>
-        <button className="px-3 py-1 text-sm" onClick={onCancel}>Cancel</button>
+        <button type="button" className="px-3 py-1 rounded text-on-accent text-sm" style={{ background: "var(--accent)" }} onClick={submit}>Save</button>
+        <button type="button" className="px-3 py-1 text-sm" onClick={onCancel}>Cancel</button>
       </div>
     </div>
   );

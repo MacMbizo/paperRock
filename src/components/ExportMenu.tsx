@@ -2,24 +2,11 @@ import { useState } from "react";
 import { friendlyError } from "../lib/errors";
 import { save } from "@tauri-apps/plugin-dialog";
 import * as ipc from "../lib/ipc";
-import { markdownToDocx, noteToHtmlDocument } from "../lib/export";
+import { markdownToDocx, noteToHtmlDocument, printHtml } from "../lib/export";
 import { splitFrontmatter } from "../lib/frontmatter";
 import { useStore } from "../store";
 
 const dim = { color: "var(--fg-dim)" } as const;
-
-/** Print the standalone HTML through a hidden frame so the system print dialog can "Save as PDF". */
-function printHtml(html: string) {
-  const frame = document.createElement("iframe");
-  frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
-  frame.onload = () => {
-    frame.contentWindow?.focus();
-    frame.contentWindow?.print();
-    setTimeout(() => frame.remove(), 60_000);
-  };
-  frame.srcdoc = html;
-  document.body.appendChild(frame);
-}
 
 /** Export the open note as HTML, Word or Markdown, or print it (PDF via the print dialog). */
 export function ExportMenu({ path }: { path: string }) {

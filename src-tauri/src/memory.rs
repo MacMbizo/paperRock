@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use crate::library::split_frontmatter;
 
 pub const TYPES: &[&str] = &["preference", "feedback", "lesson", "project", "profile", "growth", "reference"];
+pub const GROWTH_STATUSES: &[&str] = &["", "active", "focus", "guardrailed", "parked", "graduated"];
+pub const NUDGE_MODES: &[&str] = &["", "off", "apply", "whisper", "coach", "guardrail", "private"];
+pub const MAX_FOCUS: usize = 2;
 const SURFACES: &[&str] = &["always", "digest", "silent"];
 const SHARES: &[&str] = &["any", "local-only", "never"];
 const CONFIDENCES: &[&str] = &["high", "medium", "low"];
@@ -20,7 +23,10 @@ const CONFIDENCES: &[&str] = &["high", "medium", "low"];
 const MAX_NAME: usize = 80;
 const MAX_DESC: usize = 300;
 const MAX_BODY: usize = 8000;
-const MAX_TRIGGER: usize = 120;
+pub(crate) const MAX_TRIGGER: usize = 120;
+const MAX_CUE: usize = 240;
+const MAX_GLOBS: usize = 12;
+const MAX_LINKED: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Memory {
@@ -44,6 +50,18 @@ pub struct Memory {
     pub updates: String,
     /// for lessons: when this applies, e.g. "when editing TypeScript" (matched by recall)
     pub trigger: String,
+    /// for growth entries: "" (active) | "focus" | "guardrailed" | "parked" | "graduated"
+    pub status: String,
+    /// for "focus" growth entries: YYYY-MM-DD check-in date
+    pub review_on: String,
+    /// references to derived rules or workspace notes ("memory:<slug>" | "note:<path>")
+    pub linked: Vec<String>,
+    /// live ambient nudge mode: "" (off) | "apply" | "whisper" | "coach" | "guardrail" | "private"
+    pub nudge: String,
+    /// neutral 1-line operational hint safe for live injection
+    pub cue: String,
+    /// file globs or command/event triggers (e.g. "*.tsx", "*.css", "git-commit")
+    pub file_globs: Vec<String>,
     pub body: String,
 }
 
@@ -51,8 +69,32 @@ pub struct Memory {
 
 /// Today's date (UTC) as YYYY-MM-DD, without a date crate.
 pub fn today() -> String {
+    date_offset(0)
+}
+
+/// UTC date offset by `days_from_today` as YYYY-MM-DD.
+pub fn date_offset(days_from_today: i64) -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
-    civil(secs / 86400)
+    civil(secs / 86400 + days_from_today)
+}
+
+pub fn archived_growth(m: &Memory) -> bool {
+    m.mtype == "growth" && matches!(m.status.as_str(), "parked" | "graduated")
+}
+
+fn normalize_growth_status(s: &str) -> Option<&'static str> {
+    let t = s.trim();
+    if !GROWTH_STATUSES.contains(&t) {
+        return None;
+    }
+    Some(match t {
+        "" | "active" => "",
+        "focus" => "focus",
+        "guardrailed" => "guardrailed",
+        "parked" => "parked",
+        "graduated" => "graduated",
+        _ => return None,
+    })
 }
 
 fn civil(days: i64) -> String {
@@ -128,6 +170,46 @@ fn share_rank(s: &str) -> u8 {
     }
 }
 
+fn normalize_nudge(s: &str) -> Option<&'static str> {
+    let t = s.trim();
+    if !NUDGE_MODES.contains(&t) {
+        return None;
+    }
+    Some(match t {
+        "" | "off" => "",
+        "apply" => "apply",
+        "whisper" => "whisper",
+        "coach" => "coach",
+        "guardrail" => "guardrail",
+        "private" => "private",
+        _ => return None,
+    })
+}
+
+fn clean_globs(globs: &[String]) -> Vec<String> {
+    let mut out = vec![];
+    for g in globs.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if !out.iter().any(|x: &String| x == g) && out.len() < MAX_GLOBS {
+            out.push(g.to_string());
+        }
+    }
+    out
+}
+
+fn validate_cue(mtype: &str, nudge: &str, raw_cue: &str) -> Result<String, String> {
+    let cue = raw_cue.trim().to_string();
+    if cue.chars().count() > MAX_CUE {
+        return Err(format!("cue must be at most {MAX_CUE} characters"));
+    }
+    if looks_secret(&cue) {
+        return Err("cues must never hold secrets or credentials".into());
+    }
+    if !nudge.is_empty() && nudge != "private" && matches!(mtype, "growth" | "profile") && cue.is_empty() {
+        return Err("write a short neutral 1-line cue for AI nudges on personal notes (so private reflection stays local)".into());
+    }
+    Ok(cue)
+}
+
 pub fn parse(slug: &str, text: &str) -> Memory {
     let (m, body) = split_frontmatter(text);
     let mtype = s_of(&m, "type");
@@ -148,6 +230,12 @@ pub fn parse(slug: &str, text: &str) -> Memory {
         tags: l_of(&m, "tags"),
         updates: s_of(&m, "updates"),
         trigger: s_of(&m, "trigger"),
+        status: normalize_growth_status(&s_of(&m, "status")).unwrap_or("").to_string(),
+        review_on: s_of(&m, "review_on"),
+        linked: l_of(&m, "linked").into_iter().take(MAX_LINKED).collect(),
+        nudge: normalize_nudge(&s_of(&m, "nudge")).unwrap_or("").to_string(),
+        cue: s_of(&m, "cue").chars().take(MAX_CUE).collect(),
+        file_globs: clean_globs(&l_of(&m, "file_globs")),
         body: body.trim().to_string(),
         mtype,
     }
@@ -174,8 +262,18 @@ pub fn render(m: &Memory) -> String {
     put("expires", &m.expires);
     put("updates", &m.updates);
     put("trigger", &m.trigger);
+    put("status", &m.status);
+    put("review_on", &m.review_on);
+    put("nudge", &m.nudge);
+    put("cue", &m.cue);
     if !m.tags.is_empty() {
         map.insert(Value::String("tags".into()), Value::Sequence(m.tags.iter().cloned().map(Value::String).collect()));
+    }
+    if !m.linked.is_empty() {
+        map.insert(Value::String("linked".into()), Value::Sequence(m.linked.iter().cloned().map(Value::String).collect()));
+    }
+    if !m.file_globs.is_empty() {
+        map.insert(Value::String("file_globs".into()), Value::Sequence(m.file_globs.iter().cloned().map(Value::String).collect()));
     }
     let yaml = serde_yaml::to_string(&Value::Mapping(map)).unwrap_or_default();
     format!("---\n{yaml}---\n\n{}\n", m.body.trim())
@@ -452,6 +550,14 @@ pub fn remember(vault: &Path, req: Req) -> Result<Outcome, String> {
             share = e.share.clone();
         }
     }
+    let (status, review_on) = match &existing {
+        Some(e) if e.status != "graduated" => (e.status.clone(), e.review_on.clone()),
+        _ => (String::new(), String::new()),
+    };
+    let linked = existing.as_ref().map(|e| e.linked.clone()).unwrap_or_default();
+    let nudge = existing.as_ref().map(|e| e.nudge.clone()).unwrap_or_default();
+    let cue = existing.as_ref().map(|e| e.cue.clone()).unwrap_or_default();
+    let file_globs = existing.as_ref().map(|e| e.file_globs.clone()).unwrap_or_default();
     let mem = Memory {
         slug: slug.clone(),
         name: req.name.trim().to_string(),
@@ -469,6 +575,12 @@ pub fn remember(vault: &Path, req: Req) -> Result<Outcome, String> {
         tags: req.tags.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).take(12).collect(),
         updates: String::new(),
         trigger: req.trigger.map(|t| t.trim().chars().take(MAX_TRIGGER).collect::<String>()).or_else(|| existing.as_ref().map(|e| e.trigger.clone())).unwrap_or_default(),
+        status,
+        review_on,
+        linked,
+        nudge,
+        cue,
+        file_globs,
         body: body.to_string(),
     };
 
@@ -523,6 +635,10 @@ fn in_scope(m: &Memory, project: Option<&str>) -> bool {
     }
 }
 
+pub(crate) fn in_scope_or_global(m: &Memory, project: Option<&str>) -> bool {
+    in_scope(m, project)
+}
+
 pub fn live(m: &Memory, today: &str) -> bool {
     m.expires.is_empty() || m.expires.as_str() >= today
 }
@@ -547,7 +663,7 @@ pub fn clip(s: &str, max: usize) -> String {
 /// Compact summary for the start of a session. Size-capped; details come from `recall`.
 pub fn briefing(vault: &Path, local_client: bool, project: Option<&str>, cap: usize) -> String {
     let t = today();
-    let scoped: Vec<Memory> = scan(vault).into_iter().filter(|m| live(m, &t) && in_scope(m, project)).collect();
+    let scoped: Vec<Memory> = scan(vault).into_iter().filter(|m| live(m, &t) && in_scope(m, project) && !archived_growth(m)).collect();
     let withheld = scoped.iter().filter(|m| !visible_to(m, local_client)).count();
     let mut shown: Vec<&Memory> = scoped.iter().filter(|m| visible_to(m, local_client)).collect();
     shown.sort_by(|a, b| {
@@ -588,6 +704,28 @@ pub fn briefing(vault: &Path, local_client: bool, project: Option<&str>, cap: us
         section = head;
         out.push_str(&block);
     }
+    let ambient: Vec<&Memory> = scoped
+        .iter()
+        .filter(|m| m.share != "never" && matches!(m.nudge.as_str(), "apply" | "whisper" | "coach" | "guardrail") && !m.cue.is_empty())
+        .take(6)
+        .collect();
+    if !ambient.is_empty() {
+        let mut block = String::from("\n## Active ambient cues\nWeave naturally only when relevant; apply 'apply' silently, offer at most 1 brief 'whisper'/'coach' nudge per topic per session, never lecture or mention paperRock.\n");
+        for m in ambient {
+            let mut when_parts = vec![];
+            if !m.trigger.is_empty() {
+                when_parts.push(m.trigger.clone());
+            }
+            if !m.file_globs.is_empty() {
+                when_parts.push(m.file_globs.join(", "));
+            }
+            let when = if when_parts.is_empty() { String::new() } else { format!(" (when: {})", when_parts.join("; ")) };
+            block.push_str(&format!("- [{}] {}{}: {}\n", m.nudge, m.name, when, m.cue));
+        }
+        if out.len() + block.len() <= cap {
+            out.push_str(&block);
+        }
+    }
     if omitted > 0 {
         out.push_str(&format!("\n({omitted} more memories not shown; use memory_recall)\n"));
     }
@@ -606,7 +744,7 @@ pub struct Semantic {
 /// The memories a client may be shown for a recall: live, in scope, and visible to that kind of client.
 pub fn recall_candidates(vault: &Path, local_client: bool, project: Option<&str>) -> Vec<Memory> {
     let t = today();
-    scan(vault).into_iter().filter(|m| live(m, &t) && in_scope(m, project) && visible_to(m, local_client)).collect()
+    scan(vault).into_iter().filter(|m| live(m, &t) && in_scope(m, project) && visible_to(m, local_client) && !archived_growth(m)).collect()
 }
 
 /// A similarity below this is treated as unrelated (nomic-embed-text puts unrelated text around 0.3-0.45).
@@ -669,11 +807,11 @@ pub fn recall_with(vault: &Path, local_client: bool, query: &str, project: Optio
 
 const STATS_FILE: &str = "_stats.json";
 
-/// Keep derived files (recall stats, embeddings) out of the vault's git history.
+/// Keep derived files (recall stats, embeddings, nudge cooldowns) out of the vault's git history.
 pub fn ensure_gitignore(vault: &Path) {
     let p = vault.join(".gitignore");
     let have = fs::read_to_string(&p).unwrap_or_default();
-    let want = ["_stats.json", "_embeddings.json", "*.tmp"];
+    let want = ["_stats.json", "_embeddings.json", "_nudges.json", "*.tmp"];
     let missing: Vec<&str> = want.iter().copied().filter(|w| !have.lines().any(|l| l.trim() == *w)).collect();
     if !missing.is_empty() {
         let mut out = have;
@@ -730,9 +868,9 @@ pub fn health(vault: &Path) -> Health {
     let (stale_before, new_before) = (civil(day as i64 - 90), civil(day as i64 - 30));
     let stats = read_stats(vault);
     let cap = |v: Vec<Memory>| v.into_iter().take(50).collect::<Vec<_>>();
-    let stale = cap(all.iter().filter(|m| live(m, &t) && !m.last_confirmed.is_empty() && m.last_confirmed < stale_before).cloned().collect());
+    let stale = cap(all.iter().filter(|m| !archived_growth(m) && live(m, &t) && !m.last_confirmed.is_empty() && m.last_confirmed < stale_before).cloned().collect());
     let expired = cap(all.iter().filter(|m| !live(m, &t)).cloned().collect());
-    let unused = cap(all.iter().filter(|m| live(m, &t) && !m.created.is_empty() && m.created < new_before && stats.get(&m.slug).is_none_or(|s| s.0 == 0)).cloned().collect());
+    let unused = cap(all.iter().filter(|m| !archived_growth(m) && live(m, &t) && !m.created.is_empty() && m.created < new_before && stats.get(&m.slug).is_none_or(|s| s.0 == 0)).cloned().collect());
     let low_confidence = cap(all.iter().filter(|m| m.confidence == "low").cloned().collect());
     let mut overlaps = vec![];
     for (i, a) in all.iter().enumerate() {
@@ -846,6 +984,11 @@ pub fn approve(vault: &Path, slug: &str) -> Result<(), String> {
         if share_rank(&e.share) > share_rank(&m.share) {
             m.share = e.share.clone();
         }
+        for l in &e.linked {
+            if m.linked.len() < MAX_LINKED && !m.linked.contains(l) {
+                m.linked.push(l.clone());
+            }
+        }
         fs::create_dir_all(vault.join("_trash")).map_err(|e| e.to_string())?;
         write_atomic(&replaced, &render(&e))?;
     }
@@ -938,6 +1081,12 @@ pub struct Edit {
     pub expires: String,
     #[serde(default)]
     pub trigger: String,
+    #[serde(default)]
+    pub nudge: String,
+    #[serde(default)]
+    pub cue: String,
+    #[serde(default)]
+    pub file_globs: Vec<String>,
 }
 
 /// The user's own edit of a memory or proposal. Unlike an agent, the user may change any field, including sharing.
@@ -960,6 +1109,8 @@ pub fn edit(vault: &Path, e: Edit) -> Result<(), String> {
     if looks_secret(&format!("{description}\n{body}")) {
         return Err("this looks like it contains a credential or secret; memories must never hold secrets".into());
     }
+    let nudge = normalize_nudge(&e.nudge).ok_or_else(|| format!("unknown nudge mode \"{}\"", e.nudge))?;
+    let cue = validate_cue(&e.mtype, nudge, &e.cue)?;
     m.mtype = e.mtype;
     m.description = description.to_string();
     m.body = body.to_string();
@@ -970,6 +1121,9 @@ pub fn edit(vault: &Path, e: Edit) -> Result<(), String> {
     m.tags = e.tags.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).take(12).collect();
     m.expires = e.expires.trim().to_string();
     m.trigger = e.trigger.trim().chars().take(MAX_TRIGGER).collect();
+    m.nudge = nudge.to_string();
+    m.cue = cue;
+    m.file_globs = clean_globs(&e.file_globs);
     m.last_confirmed = today();
     if e.inbox {
         write_atomic(&inbox_path(vault, &e.slug)?, &render(&m))?;
@@ -977,6 +1131,19 @@ pub fn edit(vault: &Path, e: Edit) -> Result<(), String> {
         return Ok(());
     }
     publish(vault, m, &format!("memory: edit {}", e.slug))
+}
+
+/// Configure live ambient nudges (mode, neutral 1-line cue, topic trigger, and file globs) on a saved memory.
+pub fn set_cue(vault: &Path, slug: &str, nudge: &str, cue: &str, trigger: &str, file_globs: Vec<String>) -> Result<(), String> {
+    let mut m = scan(vault).into_iter().find(|m| m.slug == slug).ok_or_else(|| format!("no memory \"{slug}\""))?;
+    let norm = normalize_nudge(nudge).ok_or_else(|| format!("unknown nudge mode \"{nudge}\""))?;
+    let clean_cue = validate_cue(&m.mtype, norm, cue)?;
+    m.nudge = norm.to_string();
+    m.cue = clean_cue;
+    m.trigger = trigger.trim().chars().take(MAX_TRIGGER).collect();
+    m.file_globs = clean_globs(&file_globs);
+    m.last_confirmed = today();
+    publish(vault, m, &format!("memory: cue {slug} -> {}", if norm.is_empty() { "off" } else { norm }))
 }
 
 #[derive(serde::Serialize, Debug)]
@@ -995,6 +1162,8 @@ pub struct Digest {
     /// the monthly growth analysis has not run for 30+ days and there are enough notes to learn from
     pub growth_due: bool,
     pub last_analysis: u64,
+    /// pinned "focus" growth areas whose 30-day check-in date has arrived
+    pub focus_due: usize,
 }
 
 fn mtime_secs(p: &Path) -> u64 {
@@ -1005,11 +1174,16 @@ pub fn digest(vault: &Path) -> Digest {
     let last = cfg_u64(vault, "last_review").unwrap_or(0);
     let days = cfg_u64(vault, "digest_days").unwrap_or(7);
     let now = now_secs();
+    let today_str = civil((now / 86400) as i64);
     let since_day = civil((last / 86400) as i64);
     let stale_before = civil((now / 86400) as i64 - 90);
-    let (mut new, mut updated, mut stale) = (vec![], vec![], 0);
-    for m in scan(vault) {
-        if !m.last_confirmed.is_empty() && m.last_confirmed < stale_before {
+    let (mut new, mut updated, mut stale, mut focus_due) = (vec![], vec![], 0, 0);
+    let all = scan(vault);
+    for m in all {
+        if m.mtype == "growth" && m.status == "focus" && !m.review_on.is_empty() && m.review_on.as_str() <= today_str.as_str() {
+            focus_due += 1;
+        }
+        if !archived_growth(&m) && !m.last_confirmed.is_empty() && m.last_confirmed < stale_before {
             stale += 1;
         }
         if mtime_secs(&path_of(vault, &m)) <= last {
@@ -1030,7 +1204,51 @@ pub fn digest(vault: &Path) -> Digest {
     let last_analysis = cfg_u64(vault, "last_analysis").unwrap_or(0);
     let enough = scan(vault).iter().filter(|m| m.mtype != "growth").count() >= 10;
     let growth_due = days > 0 && enough && now.saturating_sub(last_analysis) >= 30 * 86400;
-    Digest { inbox, new, updated, always, stale, digest_days: days, due, last_review: last, growth_due, last_analysis }
+    Digest { inbox, new, updated, always, stale, digest_days: days, due, last_review: last, growth_due, last_analysis, focus_due }
+}
+
+/// Update the lifecycle status of a saved growth entry. Enforces at most `MAX_FOCUS` concurrent focus entries.
+pub fn set_growth_status(vault: &Path, slug: &str, status: &str, review_on: Option<&str>) -> Result<(), String> {
+    let norm = normalize_growth_status(status).ok_or_else(|| format!("unknown growth status \"{status}\""))?;
+    let all = scan(vault);
+    let mut m = all.iter().find(|m| m.slug == slug).cloned().ok_or_else(|| format!("no memory \"{slug}\""))?;
+    if m.mtype != "growth" {
+        return Err("only growth entries have a lifecycle status".into());
+    }
+    if norm == "focus" && m.status != "focus" {
+        let count = all.iter().filter(|x| x.mtype == "growth" && x.status == "focus").count();
+        if count >= MAX_FOCUS {
+            return Err("you already have 2 active focus areas — graduate, park or unpin one first".into());
+        }
+    }
+    m.status = norm.to_string();
+    m.review_on = if m.status == "focus" {
+        review_on.map(str::trim).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| date_offset(30))
+    } else {
+        String::new()
+    };
+    m.last_confirmed = today();
+    publish(vault, m, &format!("memory: growth {slug} -> {}", if norm.is_empty() { "active" } else { norm }))
+}
+
+/// Record a derived rule or workspace artifact (`memory:<slug>` / `note:<path>`) on a memory, optionally marking an active growth entry as guardrailed.
+pub fn link_artifact(vault: &Path, slug: &str, target: &str, mark_guardrailed: bool) -> Result<(), String> {
+    let t = target.trim();
+    if t.is_empty() || t.chars().count() > 240 {
+        return Err("artifact link target must be 1 to 240 characters".into());
+    }
+    if looks_secret(t) {
+        return Err("artifact link cannot contain a secret".into());
+    }
+    let mut m = scan(vault).into_iter().find(|m| m.slug == slug).ok_or_else(|| format!("no memory \"{slug}\""))?;
+    if !m.linked.iter().any(|x| x == t) && m.linked.len() < MAX_LINKED {
+        m.linked.push(t.to_string());
+    }
+    if mark_guardrailed && m.mtype == "growth" && m.status.is_empty() {
+        m.status = "guardrailed".into();
+    }
+    m.last_confirmed = today();
+    publish(vault, m, &format!("memory: link {slug} -> {t}"))
 }
 
 pub fn mark_reviewed(vault: &Path) -> Result<(), String> {
@@ -1224,6 +1442,12 @@ pub fn import_claude(vault: &Path, claude_projects: &Path) -> Result<(usize, usi
                 tags: vec![],
                 updates: String::new(),
                 trigger: String::new(),
+                status: String::new(),
+                review_on: String::new(),
+                linked: vec![],
+                nudge: String::new(),
+                cue: String::new(),
+                file_globs: vec![],
                 body: clip(body.trim(), MAX_BODY),
             };
             write_atomic(&path_of(vault, &mem), &render(&mem))?;
@@ -1651,7 +1875,7 @@ mod tests {
     }
 
     fn edit_of(m: &Memory, inbox: bool) -> Edit {
-        Edit { slug: m.slug.clone(), inbox, mtype: m.mtype.clone(), description: m.description.clone(), body: m.body.clone(), scope: m.scope.clone(), surface: m.surface.clone(), share: m.share.clone(), confidence: m.confidence.clone(), tags: m.tags.clone(), expires: m.expires.clone(), trigger: m.trigger.clone() }
+        Edit { slug: m.slug.clone(), inbox, mtype: m.mtype.clone(), description: m.description.clone(), body: m.body.clone(), scope: m.scope.clone(), surface: m.surface.clone(), share: m.share.clone(), confidence: m.confidence.clone(), tags: m.tags.clone(), expires: m.expires.clone(), trigger: m.trigger.clone(), nudge: m.nudge.clone(), cue: m.cue.clone(), file_globs: m.file_globs.clone() }
     }
 
     #[test]
@@ -1995,5 +2219,164 @@ mod tests {
         assert!(target("agents").unwrap().header.is_empty() && target("claude").unwrap().path == "CLAUDE.md");
         assert!(target("../etc").is_none() && target("nope").is_none());
         assert!(TARGETS.iter().all(|t| !t.path.contains("..") && !t.path.starts_with('/')));
+    }
+
+    #[test]
+    fn growth_status_and_linked_round_trip_and_omit_when_empty() {
+        let m_plain = req("Plain note", "lesson");
+        let v = vault("growthrt", "auto");
+        remember(&v, m_plain).unwrap();
+        let raw_plain = fs::read_to_string(v.join("lesson").join("plain-note.md")).unwrap();
+        assert!(!raw_plain.contains("status:") && !raw_plain.contains("review_on:") && !raw_plain.contains("linked:"));
+
+        let mut g = req("Testing habits", "growth");
+        g.explicit = true;
+        remember(&v, g).unwrap();
+        set_growth_status(&v, "testing-habits", "focus", Some("2026-12-01")).unwrap();
+        link_artifact(&v, "testing-habits", "memory:run-tests", true).unwrap();
+        let parsed = scan(&v).into_iter().find(|m| m.slug == "testing-habits").unwrap();
+        assert_eq!(parsed.status, "focus");
+        assert_eq!(parsed.review_on, "2026-12-01");
+        assert_eq!(parsed.linked, ["memory:run-tests"]);
+        let _ = fs::remove_dir_all(v.parent().unwrap());
+    }
+
+    #[test]
+    fn growth_status_enforces_focus_cap_and_clears_review_on() {
+        let v = vault("focuscap", "auto");
+        for name in ["One", "Two", "Three"] {
+            let mut r = req(name, "growth");
+            r.explicit = true;
+            r.description = format!("Unique desc {name}");
+            remember(&v, r).unwrap();
+        }
+        set_growth_status(&v, "one", "focus", None).unwrap();
+        let one = scan(&v).into_iter().find(|m| m.slug == "one").unwrap();
+        assert_eq!(one.status, "focus");
+        assert_eq!(one.review_on, date_offset(30));
+
+        set_growth_status(&v, "two", "focus", None).unwrap();
+        let err = set_growth_status(&v, "three", "focus", None).unwrap_err();
+        assert!(err.contains("2 active focus areas"));
+
+        // re-saving an already-focused item refreshes without failing the cap
+        set_growth_status(&v, "one", "focus", Some("2026-12-15")).unwrap();
+        assert_eq!(scan(&v).into_iter().find(|m| m.slug == "one").unwrap().review_on, "2026-12-15");
+
+        set_growth_status(&v, "one", "graduated", None).unwrap();
+        let one_grad = scan(&v).into_iter().find(|m| m.slug == "one").unwrap();
+        assert_eq!(one_grad.status, "graduated");
+        assert_eq!(one_grad.review_on, "");
+
+        // now a slot is free for three
+        set_growth_status(&v, "three", "focus", None).unwrap();
+        set_growth_status(&v, "two", "active", None).unwrap();
+        assert_eq!(scan(&v).into_iter().find(|m| m.slug == "two").unwrap().status, "");
+
+        let mut non_growth = req("Pref", "preference");
+        non_growth.explicit = true;
+        remember(&v, non_growth).unwrap();
+        assert!(set_growth_status(&v, "pref", "focus", None).is_err());
+        assert!(set_growth_status(&v, "three", "bogus", None).is_err());
+        let _ = fs::remove_dir_all(v.parent().unwrap());
+    }
+
+    #[test]
+    fn digest_counts_focus_due_and_archived_growth_is_excluded_from_agents_and_health() {
+        let v = vault("archived", "auto");
+        for (name, status, rev) in [("Due focus", "focus", Some("2020-01-01")), ("Future focus", "focus", Some("2099-01-01")), ("Parked habit", "parked", None), ("Won habit", "graduated", None)] {
+            let mut r = req(name, "growth");
+            r.explicit = true;
+            r.share = Some("any".into());
+            r.description = format!("Unique {name} wording");
+            r.body = format!("Body for {name}");
+            remember(&v, r).unwrap();
+            let slug = slugify(name).unwrap();
+            set_growth_status(&v, &slug, status, rev).unwrap();
+            let p = v.join("growth").join(format!("{slug}.md"));
+            fs::write(&p, fs::read_to_string(&p).unwrap().replace(&today(), "2020-01-01")).unwrap();
+        }
+        assert_eq!(digest(&v).focus_due, 1);
+
+        let b = briefing(&v, true, None, 6000);
+        assert!(b.contains("Due focus") && !b.contains("Parked habit") && !b.contains("Won habit"));
+        assert!(!recall(&v, true, "Parked habit", None, 5).contains("Parked habit"));
+        assert!(!recall(&v, true, "Won habit", None, 5).contains("Won habit"));
+
+        let h = health(&v);
+        let stale_slugs: Vec<&str> = h.stale.iter().map(|m| m.slug.as_str()).collect();
+        assert!(!stale_slugs.contains(&"parked-habit") && !stale_slugs.contains(&"won-habit"));
+        let unused_slugs: Vec<&str> = h.unused.iter().map(|m| m.slug.as_str()).collect();
+        assert!(!unused_slugs.contains(&"parked-habit") && !unused_slugs.contains(&"won-habit"));
+        let _ = fs::remove_dir_all(v.parent().unwrap());
+    }
+
+    #[test]
+    fn link_artifact_dedupes_marks_guardrailed_and_preserves_focus() {
+        let v = vault("links", "auto");
+        for name in ["Active one", "Focused one"] {
+            let mut r = req(name, "growth");
+            r.explicit = true;
+            r.description = format!("Desc {name}");
+            remember(&v, r).unwrap();
+        }
+        set_growth_status(&v, "focused-one", "focus", None).unwrap();
+
+        link_artifact(&v, "active-one", "memory:rule-1", true).unwrap();
+        link_artifact(&v, "active-one", "memory:rule-1", true).unwrap();
+        link_artifact(&v, "active-one", "note:Skills/rule-1.md", false).unwrap();
+        let active = scan(&v).into_iter().find(|m| m.slug == "active-one").unwrap();
+        assert_eq!(active.linked, ["memory:rule-1", "note:Skills/rule-1.md"]);
+        assert_eq!(active.status, "guardrailed");
+
+        link_artifact(&v, "focused-one", "memory:rule-2", true).unwrap();
+        let focused = scan(&v).into_iter().find(|m| m.slug == "focused-one").unwrap();
+        assert_eq!(focused.status, "focus", "focus status is preserved when linking a guardrail");
+        assert_eq!(focused.linked, ["memory:rule-2"]);
+        let _ = fs::remove_dir_all(v.parent().unwrap());
+    }
+
+    #[test]
+    fn ambient_cues_round_trip_enforce_privacy_and_surface_neutral_cues_in_briefing() {
+        let v = vault("cues", "auto");
+        let mut plain = req("Plain rule", "lesson");
+        plain.explicit = true;
+        remember(&v, plain).unwrap();
+        let raw_plain = fs::read_to_string(v.join("lesson").join("plain-rule.md")).unwrap();
+        assert!(!raw_plain.contains("nudge:") && !raw_plain.contains("cue:") && !raw_plain.contains("file_globs:"));
+
+        let mut g = req("UI polish", "growth");
+        g.explicit = true;
+        g.body = "**Observed:** Raw private reflection.\n\n**Evidence:** A; B\n\n**Trend:** recurring".into();
+        remember(&v, g).unwrap();
+
+        assert!(set_cue(&v, "ui-polish", "whisper", "", "design, UI", vec!["*.tsx".into()]).unwrap_err().contains("neutral 1-line cue"));
+        assert!(set_cue(&v, "ui-polish", "whisper", "sk-1234567890abcdefghij", "design", vec![]).unwrap_err().contains("secrets"));
+        set_cue(&v, "ui-polish", "private", "", "design", vec![]).unwrap();
+
+        let mut priv_only = req("Deep private", "growth");
+        priv_only.explicit = true;
+        remember(&v, priv_only).unwrap();
+        set_cue(&v, "deep-private", "private", "Private check-in cue", "focus", vec![]).unwrap();
+
+        let mut shared_cue = req("Design bar", "growth");
+        shared_cue.explicit = true;
+        shared_cue.body = "**Observed:** Secret self critique should never appear in briefing.\n\n**Evidence:** A; B".into();
+        remember(&v, shared_cue).unwrap();
+        set_cue(&v, "design-bar", "whisper", "Check contrast >= 4.5:1 and use CSS tokens.", "design, UI, CSS", vec!["*.css".into(), "*.tsx".into(), "*.css".into()]).unwrap();
+
+        let saved = scan(&v).into_iter().find(|m| m.slug == "design-bar").unwrap();
+        assert_eq!(saved.nudge, "whisper");
+        assert_eq!(saved.file_globs, ["*.css", "*.tsx"]);
+
+        let b = briefing(&v, false, None, 6000);
+        assert!(b.contains("## Active ambient cues"));
+        assert!(b.contains("Check contrast >= 4.5:1 and use CSS tokens."));
+        assert!(!b.contains("Secret self critique"), "raw growth diagnosis never leaks");
+        assert!(!b.contains("Private check-in cue"), "private cues never enter LLM briefing");
+
+        ensure_gitignore(&v);
+        assert!(fs::read_to_string(v.join(".gitignore")).unwrap().contains("_nudges.json"));
+        let _ = fs::remove_dir_all(v.parent().unwrap());
     }
 }

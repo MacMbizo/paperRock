@@ -1,4 +1,4 @@
-//! Semantic search: chunk notes, embed them via Ollama or an OpenAI-compatible API, rank by cosine similarity.
+//! Semantic search: chunk notes, embed them via Ollama, Google Gemini, or an OpenAI-compatible API, rank by cosine similarity.
 //! The index is a rebuildable cache (never the source of truth); only changed notes are re-embedded.
 
 use crate::ai::Settings;
@@ -25,7 +25,7 @@ pub struct Entry {
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 pub struct Index {
-    /// "ollama" or "openai"; with `model` identifies the embedding space (vectors of different models are not comparable)
+    /// "ollama", "gemini" or "openai"; with `model` identifies the embedding space (vectors of different models are not comparable)
     pub provider: String,
     pub model: String,
     pub entries: BTreeMap<String, Entry>,
@@ -137,7 +137,20 @@ pub fn snippet(chunk: &str) -> String {
 }
 
 pub fn embed_body(provider: &str, model: &str, inputs: &[String]) -> Value {
-    let _ = provider; // same shape for both: {model, input: [...]}
+    if provider == "gemini" {
+        let id = crate::ai::gemini_model_id(model);
+        let full_model = format!("models/{id}");
+        let requests: Vec<Value> = inputs
+            .iter()
+            .map(|text| {
+                json!({
+                    "model": full_model,
+                    "content": { "parts": [{ "text": text }] }
+                })
+            })
+            .collect();
+        return json!({ "requests": requests });
+    }
     json!({"model": model, "input": inputs})
 }
 
@@ -149,6 +162,13 @@ pub fn parse_embeddings(provider: &str, resp: &Value, expected: usize) -> Result
     let to_vec = |v: &Value| -> Option<Vec<f32>> { v.as_array()?.iter().map(|x| x.as_f64().map(|f| f as f32)).collect() };
     let out: Vec<Vec<f32>> = if provider == "ollama" {
         resp.get("embeddings").and_then(|e| e.as_array()).ok_or("no embeddings in Ollama response")?.iter().filter_map(to_vec).collect()
+    } else if provider == "gemini" {
+        resp.get("embeddings")
+            .and_then(|e| e.as_array())
+            .ok_or("no embeddings in Gemini response")?
+            .iter()
+            .filter_map(|e| e.get("values").and_then(to_vec))
+            .collect()
     } else {
         let mut data: Vec<&Value> = resp.get("data").and_then(|d| d.as_array()).ok_or("no data in embeddings response")?.iter().collect();
         data.sort_by_key(|d| d.get("index").and_then(|i| i.as_u64()).unwrap_or(0));
@@ -167,6 +187,18 @@ pub async fn embed(settings: &Settings, api_key: Option<String>, inputs: &[Strin
         let body = embed_body(&settings.embed_provider, &settings.embed_model, batch);
         let resp: Value = if settings.embed_provider == "ollama" {
             client.post(format!("{}/api/embed", settings.ollama_url.trim_end_matches('/'))).json(&body).send().await
+        } else if settings.embed_provider == "gemini" {
+            let key = api_key.clone().ok_or("no Gemini API key set (open AI settings)")?;
+            let model_id = crate::ai::gemini_model_id(&settings.embed_model);
+            if model_id.is_empty() {
+                return Err("no Gemini embedding model selected (open AI settings)".into());
+            }
+            client
+                .post(format!("https://generativelanguage.googleapis.com/v1beta/models/{model_id}:batchEmbedContents"))
+                .header("x-goog-api-key", key)
+                .json(&body)
+                .send()
+                .await
         } else {
             let key = api_key.clone().ok_or("no API key set for the OpenAI-compatible service (open AI settings)")?;
             client.post(format!("{}/embeddings", settings.openai_url.trim_end_matches('/'))).bearer_auth(key).json(&body).send().await
@@ -244,6 +276,25 @@ mod tests {
         assert_eq!(todo.len(), 3);
         let (todo, _) = plan(&idx, "openai", "m", &notes);
         assert_eq!(todo.len(), 3);
+        let (todo, _) = plan(&idx, "gemini", "m", &notes);
+        assert_eq!(todo.len(), 3);
+    }
+
+    #[test]
+    fn builds_gemini_batch_embed_body_and_parses_response() {
+        let inputs = vec!["hello".to_string(), "world".to_string()];
+        let b1 = embed_body("gemini", "gemini-embedding-001", &inputs);
+        let b2 = embed_body("gemini", "models/gemini-embedding-001", &inputs);
+        assert_eq!(b1, b2);
+        assert_eq!(b1["requests"][0]["model"], "models/gemini-embedding-001");
+        assert_eq!(b1["requests"][0]["content"]["parts"][0]["text"], "hello");
+        assert_eq!(b1["requests"][1]["content"]["parts"][0]["text"], "world");
+
+        let g = json!({"embeddings": [{"values": [0.1, 0.2]}, {"values": [0.3, 0.4]}]});
+        assert_eq!(parse_embeddings("gemini", &g, 2).unwrap(), vec![vec![0.1, 0.2], vec![0.3, 0.4]]);
+        assert!(parse_embeddings("gemini", &g, 3).unwrap_err().contains("expected 3"));
+        assert!(parse_embeddings("gemini", &json!({"error": {"message": "API key not valid"}}), 1).unwrap_err().contains("API key not valid"));
+        assert!(parse_embeddings("gemini", &json!({}), 1).unwrap_err().contains("no embeddings in Gemini response"));
     }
 
     #[test]

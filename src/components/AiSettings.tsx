@@ -23,7 +23,7 @@ export function AiSettings({ view }: { view: "ai" | "search" }) {
   }, []);
 
   const provider = s?.provider;
-  const url = s ? (s.provider === "ollama" ? s.ollama_url : s.openai_url) : "";
+  const url = s ? (s.provider === "ollama" ? s.ollama_url : s.provider === "openai" ? s.openai_url : "") : "";
 
   // Key status follows the selected provider / host (OpenAI-compatible keys are stored per host).
   useEffect(() => {
@@ -57,12 +57,18 @@ export function AiSettings({ view }: { view: "ai" | "search" }) {
   const model = activeModel(s);
   const save = async () => {
     try {
+      const hadKey = hasKey;
+      const savedKey = key.trim().length > 0;
       await ipc.saveAiSettings(s);
-      if (key.trim()) {
+      if (savedKey) {
         await ipc.setApiKey(key, s);
         setKey("");
       }
-      setHasKey(await ipc.hasApiKey(s));
+      const nextHasKey = await ipc.hasApiKey(s);
+      setHasKey(nextHasKey);
+      if (savedKey && hadKey && nextHasKey && s.provider !== "ollama") {
+        void loadModels(s);
+      }
       setMsg("Saved.");
     } catch (e) {
       setMsg(friendlyError(e));
@@ -144,7 +150,7 @@ export function AiSettings({ view }: { view: "ai" | "search" }) {
             </label>
             <input className={input + " mb-1"} style={border} type="password" placeholder="paste key" value={key} onChange={(e) => setKey(e.target.value)} />
             <p className="text-xs mb-3" style={dim}>
-              Keys are kept by the app backend only (one per service).
+              Keys are kept by the app backend only (one per service).{s.provider === "gemini" && <> You can also set <code>GEMINI_API_KEY</code> in your environment.</>}
             </p>
           </>
         )}

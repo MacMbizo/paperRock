@@ -4,6 +4,7 @@ import { askConfirm } from "../lib/dialogs";
 import { friendlyError } from "../lib/errors";
 import { useDialog } from "../lib/useDialog";
 import { TYPES, TYPE_LABELS, groupByType, joinScope, matchesQuery, memoryTitle, parseTags, projectNames, shareLabel, splitScope, toEdit, type ScopeKind } from "../lib/memory";
+import { NUDGE_OPTIONS, parseGlobs, type NudgeMode } from "../lib/growth";
 import { useStore } from "../store";
 import { IconButton } from "./icons";
 import { MemoryForm } from "./MemoryForm";
@@ -58,7 +59,7 @@ function Card({ m, inbox, existing, open, projects, onToggle, onDone, onError }:
   onDone: (toast?: Toast) => void;
   onError: (e: string) => void;
 }) {
-  const [f, setF] = useState(() => ({ ...toEdit(m, inbox), tagText: m.tags.join(", ") }));
+  const [f, setF] = useState(() => ({ ...toEdit(m, inbox), tagText: m.tags.join(", "), globText: m.file_globs.join(", ") }));
   const [busy, setBusy] = useState(false);
   const set = (patch: Partial<typeof f>) => setF((x) => ({ ...x, ...patch }));
   const act = async (fn: () => Promise<void>, toast?: Toast) => {
@@ -72,7 +73,7 @@ function Card({ m, inbox, existing, open, projects, onToggle, onDone, onError }:
       setBusy(false);
     }
   };
-  const save = () => ipc.memoryEdit({ ...f, tags: parseTags(f.tagText) });
+  const save = () => ipc.memoryEdit({ ...f, tags: parseTags(f.tagText), file_globs: parseGlobs(f.globText) });
   const title = memoryTitle(m);
   const approve = (withEdits: boolean) =>
     act(
@@ -167,6 +168,24 @@ function Card({ m, inbox, existing, open, projects, onToggle, onDone, onError }:
           <label className="block text-xs mt-2 mb-1" style={dim}>Tags (comma separated)
             <input className={field} style={border} value={f.tagText} onChange={(e) => set({ tagText: e.target.value })} />
           </label>
+          <details className="mt-2 rounded border" style={border}>
+            <summary className="px-2 py-1 text-xs cursor-pointer select-none" style={dim}>
+              Ambient nudge{f.nudge ? ` (${f.nudge})` : ""}
+            </summary>
+            <div className="px-2 pb-2 pt-1 text-xs">
+              <label className="block mb-1.5" style={dim}>Delivery style
+                <select className={field + " mt-0.5"} style={border} value={f.nudge ?? ""} onChange={(e) => set({ nudge: e.target.value as NudgeMode })}>
+                  {NUDGE_OPTIONS.map((o) => <option key={o.value || "off"} value={o.value}>{o.label}</option>)}
+                </select>
+              </label>
+              <label className="block mb-1.5" style={dim}>Neutral 1-line cue (required for personal notes)
+                <input className={field + " mt-0.5"} style={border} placeholder="Short operational hint" value={f.cue ?? ""} onChange={(e) => set({ cue: e.target.value })} />
+              </label>
+              <label className="block" style={dim}>File globs or commands (comma separated)
+                <input className={field + " mt-0.5"} style={border} placeholder="*.tsx, *.css, git-commit" value={f.globText} onChange={(e) => set({ globText: e.target.value })} />
+              </label>
+            </div>
+          </details>
           <div className="text-xs mt-2" style={dim}>
             {m.source || "unknown source"}{m.origin ? ` via ${m.origin}` : ""} · created {m.created || "?"} · last confirmed {m.last_confirmed || "never"}
           </div>
@@ -315,7 +334,7 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
               {tabBtn("all", "All", listing.saved.length)}
               {tabBtn("projects", "Projects")}
               {tabBtn("health", "Health")}
-              {tabBtn("growth", "Growth", digest?.growth_due ? 1 : 0)}
+              {tabBtn("growth", "Growth", (digest?.growth_due ? 1 : 0) + (digest?.focus_due ?? 0))}
             </div>
 
             {tab === "inbox" && (
@@ -365,7 +384,26 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
 
             {tab === "health" && <HealthView saved={listing.saved} renderCard={(m) => card(m, false)} />}
 
-            {tab === "growth" && <GrowthView saved={listing.saved} inbox={listing.inbox.length} renderCard={(m) => card(m, false)} onChanged={() => void load()} />}
+            {tab === "growth" && (
+              <GrowthView
+                saved={listing.saved}
+                inbox={listing.inbox.length}
+                renderCard={(m) => card(m, false)}
+                editingSlug={openKey?.startsWith("s:") ? openKey.slice(2) : null}
+                onToggleEdit={(slug) => setOpenKey(openKey === `s:${slug}` ? null : `s:${slug}`)}
+                onChanged={() => void load()}
+                onOpenMemory={(slug) => {
+                  setTab("all");
+                  setQuery("");
+                  setOpenKey(`s:${slug}`);
+                }}
+                onOpenWorkspaceNote={(relPath) => {
+                  onClose();
+                  void useStore.getState().openNote(relPath);
+                }}
+                onToast={showToast}
+              />
+            )}
 
             {tab === "projects" && <ProjectsView saved={listing.saved} renderCard={(m) => card(m, false)} onChanged={() => void load()} />}
 

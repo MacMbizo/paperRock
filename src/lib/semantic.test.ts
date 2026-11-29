@@ -10,6 +10,7 @@ describe("semantic helpers", () => {
 
   it("has a default model per provider", () => {
     expect(defaultEmbedModel("ollama")).toBe("nomic-embed-text");
+    expect(defaultEmbedModel("gemini")).toBe("gemini-embedding-001");
     expect(defaultEmbedModel("openai")).toBe("text-embedding-3-small");
   });
 

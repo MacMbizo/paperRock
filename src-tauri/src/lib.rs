@@ -12,6 +12,7 @@ mod git;
 mod growth;
 pub mod mcp;
 mod memory;
+pub mod nudge;
 mod semantic_memory;
 use ai::is_local_url;
 mod library;
@@ -168,13 +169,14 @@ fn link_index(ws: State<Workspace>) -> Result<Vec<LinkEntry>, String> {
 }
 
 #[tauri::command]
-fn open_workspace(path: String, ws: State<Workspace>) -> Result<Vec<TreeNode>, String> {
+fn open_workspace(path: String, ws: State<Workspace>, app: tauri::AppHandle) -> Result<Vec<TreeNode>, String> {
     let p = PathBuf::from(&path);
     if !p.is_dir() {
         return Err("not a directory".into());
     }
     let tree = build_tree(&p, &p);
     *ws.0.lock().unwrap() = Some(p);
+    let _ = put_memory_setting(&app, "last_workspace", serde_json::json!(&path));
     Ok(tree)
 }
 
@@ -324,7 +326,7 @@ fn api_key(settings: &ai::Settings) -> Option<String> {
         .flatten()
         .and_then(|e| e.get_password().ok())
         .filter(|k| !k.is_empty())
-        .or_else(|| ai::key_env(settings).and_then(|v| std::env::var(v).ok()).filter(|k| !k.is_empty()))
+        .or_else(|| ai::key_envs(settings).iter().find_map(|v| std::env::var(v).ok().filter(|k| !k.is_empty())))
 }
 
 // ---- version history (git CLI) -------------------------------------------------
@@ -563,6 +565,16 @@ fn memory_set_digest_days(app: tauri::AppHandle, days: u64) -> Result<(), String
     memory::set_digest_days(&vault_of(&app)?, days)
 }
 
+#[tauri::command]
+fn memory_set_growth_status(app: tauri::AppHandle, slug: String, status: String, review_on: Option<String>) -> Result<(), String> {
+    memory::set_growth_status(&vault_of(&app)?, &slug, &status, review_on.as_deref())
+}
+
+#[tauri::command]
+fn memory_link_artifact(app: tauri::AppHandle, slug: String, target: String, mark_guardrailed: bool) -> Result<(), String> {
+    memory::link_artifact(&vault_of(&app)?, &slug, &target, mark_guardrailed)
+}
+
 // ---- Claude Code setup (hook + CLAUDE.md) ---------------------------------------
 
 fn claude_home() -> Result<PathBuf, String> {
@@ -615,24 +627,52 @@ fn claude_mcp_status(app: tauri::AppHandle) -> Result<String, String> {
     Ok(claude_setup::mcp_registration(&Path::new(&home).join(".claude.json"), &exe, &vault.to_string_lossy()))
 }
 
-#[tauri::command]
-fn claude_setup_status(app: tauri::AppHandle, include_local: bool) -> Result<claude_setup::Status, String> {
-    Ok(claude_setup::status(&claude_home()?, &expected_hook(&app, include_local)?))
+fn expected_nudge_hooks(app: &tauri::AppHandle, ws: &State<Workspace>, include_local: bool) -> Result<(String, String), String> {
+    let vault = vault_of(app)?;
+    let (exe, found) = mcp_info()?;
+    if !found {
+        return Err("the MCP server (paperrock-mcp) was not found next to the app".into());
+    }
+    let ws_open = ws.0.lock().unwrap().as_ref().map(|p| p.to_string_lossy().to_string());
+    let ws_saved = memory_settings_value(app).get("last_workspace").and_then(|v| v.as_str()).map(String::from);
+    let ws_path = ws_open.or(ws_saved);
+    Ok((
+        claude_setup::prompt_hook_command(&exe, &vault.to_string_lossy(), ws_path.as_deref(), include_local),
+        claude_setup::tool_hook_command(&exe, &vault.to_string_lossy(), include_local),
+    ))
 }
 
 #[tauri::command]
-fn claude_setup_preview(app: tauri::AppHandle, include_local: bool) -> Result<claude_setup::Preview, String> {
-    Ok(claude_setup::preview(&claude_home()?, &expected_hook(&app, include_local)?))
+fn claude_setup_status(app: tauri::AppHandle, ws: State<Workspace>, include_local: bool) -> Result<claude_setup::Status, String> {
+    let (prompt_cmd, tool_cmd) = expected_nudge_hooks(&app, &ws, include_local)?;
+    Ok(claude_setup::status_all(&claude_home()?, &expected_hook(&app, include_local)?, Some(&prompt_cmd), Some(&tool_cmd)))
 }
 
-/// Install (or update) the SessionStart hook and the CLAUDE.md block. Only called after the user confirmed the preview.
 #[tauri::command]
-fn claude_setup_install(app: tauri::AppHandle, include_local: bool) -> Result<claude_setup::Status, String> {
+fn claude_setup_preview(app: tauri::AppHandle, ws: State<Workspace>, include_local: bool, include_nudges: Option<bool>) -> Result<claude_setup::Preview, String> {
+    let cmd = expected_hook(&app, include_local)?;
+    if include_nudges.unwrap_or(false) {
+        let (prompt_cmd, tool_cmd) = expected_nudge_hooks(&app, &ws, include_local)?;
+        Ok(claude_setup::preview_all(&claude_home()?, &cmd, Some(prompt_cmd), Some(tool_cmd)))
+    } else {
+        Ok(claude_setup::preview(&claude_home()?, &cmd))
+    }
+}
+
+/// Install (or update) the SessionStart hook, optional real-time nudge hooks, and the CLAUDE.md block. Only called after the user confirmed the preview.
+#[tauri::command]
+fn claude_setup_install(app: tauri::AppHandle, ws: State<Workspace>, include_local: bool, include_nudges: Option<bool>) -> Result<claude_setup::Status, String> {
     let dir = claude_home()?;
     let command = expected_hook(&app, include_local)?;
+    let (prompt_cmd, tool_cmd) = expected_nudge_hooks(&app, &ws, include_local)?;
     claude_setup::install_hook(&dir, &command)?;
+    if include_nudges.unwrap_or(false) {
+        claude_setup::install_nudge_hooks(&dir, &prompt_cmd, &tool_cmd)?;
+    } else {
+        let _ = claude_setup::remove_nudge_hooks(&dir);
+    }
     claude_setup::install_snippet(&dir)?;
-    Ok(claude_setup::status(&dir, &command))
+    Ok(claude_setup::status_all(&dir, &command, Some(&prompt_cmd), Some(&tool_cmd)))
 }
 
 #[tauri::command]
@@ -641,6 +681,53 @@ fn claude_setup_remove(app: tauri::AppHandle, include_local: bool) -> Result<cla
     claude_setup::remove_hook(&dir)?;
     claude_setup::remove_snippet(&dir)?;
     Ok(claude_setup::status(&dir, &expected_hook(&app, include_local)?))
+}
+
+#[tauri::command]
+fn memory_set_cue(app: tauri::AppHandle, slug: String, nudge: String, cue: String, trigger: String, file_globs: Vec<String>) -> Result<(), String> {
+    memory::set_cue(&vault_of(&app)?, &slug, &nudge, &cue, &trigger, file_globs)
+}
+
+#[tauri::command]
+fn memory_test_nudge(
+    app: tauri::AppHandle,
+    ws: State<Workspace>,
+    prompt: String,
+    file_path: Option<String>,
+    command: Option<String>,
+    local_client: bool,
+) -> Result<nudge::MatchResult, String> {
+    let vault = vault_of(&app)?;
+    let ws_open = ws.0.lock().unwrap().clone();
+    let ws_saved = memory_settings_value(&app)
+        .get("last_workspace")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from);
+    let workspace = ws_open.or(ws_saved);
+    let project = workspace
+        .as_deref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .map(String::from);
+
+    let (mut llm_all, mut priv_all) = (vec![], vec![]);
+    if !prompt.trim().is_empty() {
+        let (l, p) = nudge::match_prompt_candidates(&vault, workspace.as_deref(), local_client, project.as_deref(), &prompt, true);
+        llm_all.extend(l);
+        priv_all.extend(p);
+    }
+    let fp = file_path.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let cmd = command.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if fp.is_some() || cmd.is_some() {
+        let (l, p) = nudge::match_tool_candidates(&vault, local_client, project.as_deref(), "", fp, cmd);
+        llm_all.extend(l);
+        priv_all.extend(p);
+    }
+    let empty = std::collections::HashSet::new();
+    let (llm, private) = nudge::apply_budget(llm_all, priv_all, &empty, &empty);
+    let context = nudge::format_context(&llm);
+    Ok(nudge::MatchResult { llm, private, context })
 }
 
 // ---- projects and creating memories ------------------------------------------------
@@ -748,7 +835,7 @@ fn analysis_settings(app: &tauri::AppHandle) -> (ai::Settings, bool) {
 #[derive(Serialize)]
 struct GrowthInfo {
     allow_cloud: bool,
-    /// "ollama" | "claude" | "openai"
+    /// "ollama" | "claude" | "gemini" | "openai"
     provider: String,
     model: String,
     /// the analysis runs on this machine
@@ -762,6 +849,7 @@ fn memory_growth_info(app: tauri::AppHandle) -> Result<GrowthInfo, String> {
     let (s, local) = analysis_settings(&app);
     let model = match s.provider.as_str() {
         "ollama" => s.ollama_model.clone(),
+        "gemini" => s.gemini_model.clone(),
         "openai" => s.openai_model.clone(),
         _ => s.claude_model.clone(),
     };
@@ -856,13 +944,13 @@ fn save_index(path: &Path, index: &embed::Index) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
-/// Key for the embedding service: only OpenAI-compatible embeddings need one.
+/// Key for the embedding service: OpenAI-compatible and Gemini embeddings need one.
 fn embed_key(settings: &ai::Settings) -> Option<String> {
-    if settings.embed_provider != "openai" {
+    if !matches!(settings.embed_provider.as_str(), "openai" | "gemini") {
         return None;
     }
     let mut s = settings.clone();
-    s.provider = "openai".into();
+    s.provider = settings.embed_provider.clone();
     api_key(&s)
 }
 
@@ -1045,6 +1133,10 @@ pub fn run() {
             memory_forget,
             memory_mark_reviewed,
             memory_set_digest_days,
+            memory_set_growth_status,
+            memory_link_artifact,
+            memory_set_cue,
+            memory_test_nudge,
             export_write,
             import_read,
             semantic_status,

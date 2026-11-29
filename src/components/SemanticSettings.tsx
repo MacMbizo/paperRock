@@ -26,7 +26,7 @@ export function SemanticSettings({ s, setS }: { s: ipc.AiSettings; setS: (s: ipc
 
   // Model choices come from the chosen embedding service (needs a stored key for OpenAI-compatible ones).
   const provider = s.embed_provider;
-  const url = provider === "ollama" ? s.ollama_url : s.openai_url;
+  const url = provider === "ollama" ? s.ollama_url : provider === "openai" ? s.openai_url : "";
   useEffect(() => {
     let live = true;
     ipc
@@ -67,7 +67,7 @@ export function SemanticSettings({ s, setS }: { s: ipc.AiSettings; setS: (s: ipc
     <div>
       <h3 className="font-semibold mb-1">Search by meaning</h3>
       <p className="text-xs mb-2" style={dim}>
-        Find notes by meaning (Ctrl+K → “meaning”). Claude has no embeddings API, so this uses Ollama or an OpenAI-compatible service. The index is a cache stored outside your notes.
+        Find notes by meaning (Ctrl+K → “meaning”). Claude has no embeddings API, so this uses Ollama, Google Gemini, or an OpenAI-compatible service. The index is a cache stored outside your notes.
       </p>
       <label className="text-xs" style={dim}>Embedding provider</label>
       <select
@@ -84,6 +84,7 @@ export function SemanticSettings({ s, setS }: { s: ipc.AiSettings; setS: (s: ipc
         ))}
       </select>
       {s.embed_provider === "openai" && <p className="text-xs mb-2" style={dim}>Uses the base URL and API key chosen above ({s.openai_url}).</p>}
+      {s.embed_provider === "gemini" && <p className="text-xs mb-2" style={dim}>Uses the Google Gemini API key configured under AI provider.</p>}
       <label className="text-xs" style={dim}>Embedding model {s.embed_provider === "ollama" ? "(e.g. run `ollama pull nomic-embed-text`)" : ""}</label>
       <input className={input + " mb-2"} style={border} list="embed-models" value={s.embed_model} onChange={(e) => setS({ ...s, embed_model: e.target.value })} />
       <datalist id="embed-models">{models.map((m) => <option key={m} value={m} />)}</datalist>

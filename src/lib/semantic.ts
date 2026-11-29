@@ -5,11 +5,13 @@ export const scorePct = (score: number): string => `${Math.round(Math.max(0, Mat
 
 export const EMBED_PROVIDER_LABEL: Record<AiSettings["embed_provider"], string> = {
   ollama: "Ollama (local)",
+  gemini: "Google Gemini",
   openai: "OpenAI-compatible",
 };
 
 /** Sensible starting model when the embedding provider changes. */
-export const defaultEmbedModel = (p: AiSettings["embed_provider"]): string => (p === "ollama" ? "nomic-embed-text" : "text-embedding-3-small");
+export const defaultEmbedModel = (p: AiSettings["embed_provider"]): string =>
+  p === "ollama" ? "nomic-embed-text" : p === "gemini" ? "gemini-embedding-001" : "text-embedding-3-small";
 
 /** Heuristic: models whose name suggests they produce embeddings (shown first in the picker). */
 export const looksLikeEmbeddingModel = (id: string): boolean => /embed|bge|e5|minilm|gte|arctic/i.test(id);

@@ -37,6 +37,9 @@ export function toEdit(m: Memory, inbox: boolean): MemoryEdit {
     tags: m.tags,
     expires: m.expires,
     trigger: m.trigger,
+    nudge: m.nudge,
+    cue: m.cue,
+    file_globs: m.file_globs,
   };
 }
 
@@ -45,7 +48,7 @@ export const parseTags = (s: string): string[] => s.split(",").map((t) => t.trim
 /** How many things want the user's attention: proposals, plus changes once a review is due. */
 export function attentionCount(d: MemoryDigest | null): number {
   if (!d) return 0;
-  return d.inbox + (d.due ? d.new.length + d.updated.length : 0) + (d.growth_due ? 1 : 0);
+  return d.inbox + (d.due ? d.new.length + d.updated.length : 0) + (d.growth_due ? 1 : 0) + (d.focus_due ?? 0);
 }
 
 /** A one-line message for changes the user wants flagged straight away (the "always" tier), or null. */

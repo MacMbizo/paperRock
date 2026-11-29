@@ -27,7 +27,7 @@ function Icon({ state }: { state: Step["state"] }) {
 
 /** Agent memory: a checklist that shows what's done, opens the next thing to do, and tucks the rest away. */
 export function MemorySettings({ setup, onClose }: { setup: MemorySetup; onClose: () => void }) {
-  const { info, exe, steps, includeLocal, setIncludeLocal, refresh } = setup;
+  const { info, exe, steps, includeLocal, setIncludeLocal, includeNudges, setIncludeNudges, refresh } = setup;
   const [open, setOpen] = useState<string | null>(null);
   const [msg, setMsg] = useState("");
   const [local, setLocal] = useState(false);
@@ -172,7 +172,7 @@ export function MemorySettings({ setup, onClose }: { setup: MemorySetup; onClose
         </>
       );
     }
-    return <ClaudeSetup status={setup.claude} includeLocal={includeLocal} onChanged={refresh} />;
+    return <ClaudeSetup status={setup.claude} includeLocal={includeLocal} includeNudges={includeNudges} onToggleNudges={setIncludeNudges} onChanged={refresh} />;
   };
 
   return (

@@ -53,6 +53,19 @@ export function noteToHtmlDocument(title: string, text: string): string {
   }${markdownToHtml(body)}</body></html>`;
 }
 
+/** Print standalone HTML through a hidden frame so the system print dialog can "Save as PDF". */
+export function printHtml(html: string) {
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+  frame.onload = () => {
+    frame.contentWindow?.focus();
+    frame.contentWindow?.print();
+    setTimeout(() => frame.remove(), 60_000);
+  };
+  frame.srcdoc = html;
+  document.body.appendChild(frame);
+}
+
 // ---------------------------------------------------------------- Word (.docx)
 
 type Docx = typeof import("docx");

@@ -20,26 +20,58 @@ A session-start hook loads my saved preferences, corrections and lessons from pa
 - For a lesson, set `trigger` to when it applies (for example 'when editing TypeScript'). When I ask you to save lessons, use the `save-lessons` prompt.\n\
 - After a long session, or once I have corrected you a few times, offer once to run `save-lessons` before we finish. Do not nag: if I decline, leave it.\n\
 - Before choices I may have opinions about (style, tools, UI, process), call `memory_recall`.\n\
+- If a contextual cue is attached for a turn, weave it in naturally only when helpful—apply silent standards without mention, offer at most one brief suggestion, and never lecture.\n\
 - Never save secrets, keys or passwords.";
 
 pub fn snippet() -> String {
     format!("{START}\n{SNIPPET_BODY}\n{END}\n")
 }
 
-/// The command the hook runs. Forward slashes work in cmd, PowerShell and Git Bash alike.
+/// The command the SessionStart hook runs. Forward slashes work in cmd, PowerShell and Git Bash alike.
 pub fn hook_command(exe: &str, vault: &str, include_local: bool) -> String {
     let fwd = |p: &str| p.replace('\\', "/");
     format!("\"{}\" --vault \"{}\" --hook{}", fwd(exe), fwd(vault), if include_local { " --trust local" } else { "" })
 }
 
-fn is_ours(command: &str) -> bool {
+pub fn prompt_hook_command(exe: &str, vault: &str, workspace: Option<&str>, include_local: bool) -> String {
+    let fwd = |p: &str| p.replace('\\', "/");
+    let ws = workspace
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .map(|w| format!(" --workspace \"{}\"", fwd(w)))
+        .unwrap_or_default();
+    format!(
+        "\"{}\" --vault \"{}\"{} --prompt-hook{}",
+        fwd(exe),
+        fwd(vault),
+        ws,
+        if include_local { " --trust local" } else { "" }
+    )
+}
+
+pub fn tool_hook_command(exe: &str, vault: &str, include_local: bool) -> String {
+    let fwd = |p: &str| p.replace('\\', "/");
+    format!("\"{}\" --vault \"{}\" --tool-hook{}", fwd(exe), fwd(vault), if include_local { " --trust local" } else { "" })
+}
+
+fn is_ours_session(command: &str) -> bool {
     command.contains("paperrock") && command.contains("--hook")
+}
+
+fn is_ours_prompt(command: &str) -> bool {
+    command.contains("paperrock") && command.contains("--prompt-hook")
+}
+
+fn is_ours_tool(command: &str) -> bool {
+    command.contains("paperrock") && command.contains("--tool-hook")
 }
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Status {
     /// "none" | "current" | "outdated" | "error"
     pub hook: String,
+    pub prompt_hook: String,
+    pub tool_hook: String,
     pub hook_command: Option<String>,
     pub claude_md: bool,
     pub error: Option<String>,
@@ -50,16 +82,24 @@ pub struct Preview {
     pub settings_path: String,
     pub claude_md_path: String,
     pub command: String,
+    pub prompt_command: Option<String>,
+    pub tool_command: Option<String>,
     pub snippet: String,
 }
 
-pub fn preview(claude_dir: &Path, command: &str) -> Preview {
+pub fn preview_all(claude_dir: &Path, command: &str, prompt_command: Option<String>, tool_command: Option<String>) -> Preview {
     Preview {
         settings_path: claude_dir.join("settings.json").to_string_lossy().to_string(),
         claude_md_path: claude_dir.join("CLAUDE.md").to_string_lossy().to_string(),
         command: command.to_string(),
+        prompt_command,
+        tool_command,
         snippet: snippet(),
     }
+}
+
+pub fn preview(claude_dir: &Path, command: &str) -> Preview {
+    preview_all(claude_dir, command, None, None)
 }
 
 fn read_settings(path: &Path) -> Result<Value, String> {
@@ -100,14 +140,20 @@ fn write_settings(path: &Path, v: &Value) -> Result<(), String> {
     write_file(path, &(serde_json::to_string_pretty(v).map_err(|e| e.to_string())? + "\n"))
 }
 
-/// Our hook command, if one is installed.
-fn find_hook(settings: &Value) -> Option<String> {
-    settings["hooks"]["SessionStart"]
+/// Our hook command for a given event, if one is installed.
+fn find_event_hook(settings: &Value, event: &str, pred: fn(&str) -> bool) -> Option<String> {
+    settings["hooks"][event]
         .as_array()?
         .iter()
         .flat_map(|g| g["hooks"].as_array().cloned().unwrap_or_default())
         .filter_map(|h| h["command"].as_str().map(String::from))
-        .find(|c| is_ours(c))
+        .find(|c| pred(c))
+}
+
+fn has_any_ours(settings: &Value) -> bool {
+    find_event_hook(settings, "SessionStart", is_ours_session).is_some()
+        || find_event_hook(settings, "UserPromptSubmit", is_ours_prompt).is_some()
+        || find_event_hook(settings, "PreToolUse", is_ours_tool).is_some()
 }
 
 fn range_of(text: &str, start: &str, end: &str) -> Option<(usize, usize)> {
@@ -120,48 +166,155 @@ fn block_range(text: &str) -> Option<(usize, usize)> {
     range_of(text, START, END)
 }
 
-pub fn status(claude_dir: &Path, expected_command: &str) -> Status {
-    let claude_md = fs::read_to_string(claude_dir.join("CLAUDE.md")).map(|t| block_range(&t).is_some()).unwrap_or(false);
-    match read_settings(&claude_dir.join("settings.json")) {
-        Err(e) => Status { hook: "error".into(), hook_command: None, claude_md, error: Some(e) },
-        Ok(v) => match find_hook(&v) {
-            None => Status { hook: "none".into(), hook_command: None, claude_md, error: None },
-            Some(c) => Status { hook: if c == expected_command { "current" } else { "outdated" }.into(), hook_command: Some(c), claude_md, error: None },
+fn hook_state(found: Option<String>, expected: Option<&str>) -> String {
+    match found {
+        None => "none".into(),
+        Some(c) => match expected {
+            Some(exp) if c == exp => "current".into(),
+            Some(_) => "outdated".into(),
+            None => "current".into(),
         },
     }
+}
+
+pub fn status_all(claude_dir: &Path, expected_command: &str, expected_prompt: Option<&str>, expected_tool: Option<&str>) -> Status {
+    let claude_md = fs::read_to_string(claude_dir.join("CLAUDE.md")).map(|t| block_range(&t).is_some()).unwrap_or(false);
+    match read_settings(&claude_dir.join("settings.json")) {
+        Err(e) => Status {
+            hook: "error".into(),
+            prompt_hook: "error".into(),
+            tool_hook: "error".into(),
+            hook_command: None,
+            claude_md,
+            error: Some(e),
+        },
+        Ok(v) => {
+            let found_session = find_event_hook(&v, "SessionStart", is_ours_session);
+            let found_prompt = find_event_hook(&v, "UserPromptSubmit", is_ours_prompt);
+            let found_tool = find_event_hook(&v, "PreToolUse", is_ours_tool);
+            Status {
+                hook: hook_state(found_session.clone(), Some(expected_command)),
+                prompt_hook: hook_state(found_prompt, expected_prompt),
+                tool_hook: hook_state(found_tool, expected_tool),
+                hook_command: found_session,
+                claude_md,
+                error: None,
+            }
+        }
+    }
+}
+
+pub fn status(claude_dir: &Path, expected_command: &str) -> Status {
+    status_all(claude_dir, expected_command, None, None)
+}
+
+fn upsert_event_hook(
+    hooks: &mut serde_json::Map<String, Value>,
+    event: &str,
+    matcher: Option<&str>,
+    command: &str,
+    pred: fn(&str) -> bool,
+) -> Result<(), String> {
+    let groups = hooks.entry(event).or_insert_with(|| json!([]));
+    let groups = groups
+        .as_array_mut()
+        .ok_or_else(|| format!("settings.json has a `hooks.{event}` entry that is not a list"))?;
+    let mut replaced = false;
+    for g in groups.iter_mut() {
+        if let Some(list) = g.get_mut("hooks").and_then(|h| h.as_array_mut()) {
+            let mut matched_here = false;
+            for h in list.iter_mut() {
+                if h["command"].as_str().is_some_and(pred) {
+                    h["type"] = json!("command");
+                    h["command"] = json!(command);
+                    replaced = true;
+                    matched_here = true;
+                }
+            }
+            if matched_here {
+                if let Some(m) = matcher {
+                    if let Some(obj) = g.as_object_mut() {
+                        obj.insert("matcher".into(), json!(m));
+                    }
+                }
+            }
+        }
+    }
+    if !replaced {
+        let entry = match matcher {
+            Some(m) => json!({"matcher": m, "hooks": [{"type": "command", "command": command}]}),
+            None => json!({"hooks": [{"type": "command", "command": command}]}),
+        };
+        groups.push(entry);
+    }
+    Ok(())
+}
+
+fn prune_event_hook(hooks: &mut serde_json::Map<String, Value>, event: &str, pred: fn(&str) -> bool) -> usize {
+    let mut removed = 0;
+    if let Some(groups) = hooks.get_mut(event).and_then(|g| g.as_array_mut()) {
+        for g in groups.iter_mut() {
+            if let Some(list) = g.get_mut("hooks").and_then(|h| h.as_array_mut()) {
+                let before = list.len();
+                list.retain(|h| !h["command"].as_str().is_some_and(pred));
+                removed += before - list.len();
+            }
+        }
+        groups.retain(|g| !(g["hooks"].as_array().is_some_and(|l| l.is_empty())));
+        if groups.is_empty() {
+            hooks.remove(event);
+        }
+    }
+    removed
 }
 
 pub fn install_hook(claude_dir: &Path, command: &str) -> Result<(), String> {
     let path = claude_dir.join("settings.json");
     let mut root = read_settings(&path)?;
     // only a file paperRock has not edited yet is worth backing up (the backup is the user's original)
-    let already_ours_settings = find_hook(&root).is_some();
+    let already_ours_settings = has_any_ours(&root);
     let hooks = root.as_object_mut().unwrap().entry("hooks").or_insert_with(|| json!({}));
     let hooks = hooks.as_object_mut().ok_or("settings.json has a `hooks` entry that is not an object")?;
-    let groups = hooks.entry("SessionStart").or_insert_with(|| json!([]));
-    let groups = groups.as_array_mut().ok_or("settings.json has a `hooks.SessionStart` entry that is not a list")?;
-    let mut replaced = false;
-    for g in groups.iter_mut() {
-        if let Some(list) = g.get_mut("hooks").and_then(|h| h.as_array_mut()) {
-            for h in list.iter_mut() {
-                if h["command"].as_str().is_some_and(is_ours) {
-                    h["type"] = json!("command");
-                    h["command"] = json!(command);
-                    replaced = true;
-                }
-            }
-        }
-    }
-    if !replaced {
-        groups.push(json!({"hooks": [{"type": "command", "command": command}]}));
-    }
+    upsert_event_hook(hooks, "SessionStart", None, command, is_ours_session)?;
     if !already_ours_settings {
         backup_once(&path, ".paperrock-backup")?;
     }
     write_settings(&path, &root)
 }
 
-/// Remove only paperRock's hook entries. Returns how many were removed.
+pub fn install_nudge_hooks(claude_dir: &Path, prompt_cmd: &str, tool_cmd: &str) -> Result<(), String> {
+    let path = claude_dir.join("settings.json");
+    let mut root = read_settings(&path)?;
+    let already_ours_settings = has_any_ours(&root);
+    let hooks = root.as_object_mut().unwrap().entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks.as_object_mut().ok_or("settings.json has a `hooks` entry that is not an object")?;
+    upsert_event_hook(hooks, "UserPromptSubmit", None, prompt_cmd, is_ours_prompt)?;
+    upsert_event_hook(hooks, "PreToolUse", Some("Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell"), tool_cmd, is_ours_tool)?;
+    if !already_ours_settings {
+        backup_once(&path, ".paperrock-backup")?;
+    }
+    write_settings(&path, &root)
+}
+
+/// Remove only paperRock's real-time nudge hooks (`UserPromptSubmit` and `PreToolUse`).
+pub fn remove_nudge_hooks(claude_dir: &Path) -> Result<usize, String> {
+    let path = claude_dir.join("settings.json");
+    if !path.is_file() {
+        return Ok(0);
+    }
+    let mut root = read_settings(&path)?;
+    let mut removed = 0;
+    if let Some(hooks) = root.get_mut("hooks").and_then(|h| h.as_object_mut()) {
+        removed += prune_event_hook(hooks, "UserPromptSubmit", is_ours_prompt);
+        removed += prune_event_hook(hooks, "PreToolUse", is_ours_tool);
+    }
+    if removed > 0 {
+        write_settings(&path, &root)?;
+    }
+    Ok(removed)
+}
+
+/// Remove all paperRock hook entries (`SessionStart`, `UserPromptSubmit`, `PreToolUse`). Returns how many were removed.
 pub fn remove_hook(claude_dir: &Path) -> Result<usize, String> {
     let path = claude_dir.join("settings.json");
     if !path.is_file() {
@@ -169,20 +322,12 @@ pub fn remove_hook(claude_dir: &Path) -> Result<usize, String> {
     }
     let mut root = read_settings(&path)?;
     let mut removed = 0;
-    if let Some(groups) = root.pointer_mut("/hooks/SessionStart").and_then(|g| g.as_array_mut()) {
-        for g in groups.iter_mut() {
-            if let Some(list) = g.get_mut("hooks").and_then(|h| h.as_array_mut()) {
-                let before = list.len();
-                list.retain(|h| !h["command"].as_str().is_some_and(is_ours));
-                removed += before - list.len();
-            }
-        }
-        groups.retain(|g| !(g["hooks"].as_array().is_some_and(|l| l.is_empty())));
+    if let Some(hooks) = root.get_mut("hooks").and_then(|h| h.as_object_mut()) {
+        removed += prune_event_hook(hooks, "SessionStart", is_ours_session);
+        removed += prune_event_hook(hooks, "UserPromptSubmit", is_ours_prompt);
+        removed += prune_event_hook(hooks, "PreToolUse", is_ours_tool);
     }
     if removed > 0 {
-        if root["hooks"]["SessionStart"].as_array().is_some_and(|a| a.is_empty()) {
-            root["hooks"].as_object_mut().unwrap().remove("SessionStart");
-        }
         write_settings(&path, &root)?;
     }
     Ok(removed)
@@ -604,5 +749,43 @@ mod tests {
         let gone = McpCmd { cwd: Some("C:/definitely/not/here".into()), args: vec!["mcp".into(), "remove".into(), "x".into(), "-s".into(), "local".into()] };
         let report = run_mcp_plan(&[gone]).unwrap();
         assert!(report[0].starts_with("skipped (folder no longer exists)"));
+    }
+
+    #[test]
+    fn nudge_hooks_install_update_and_remove_without_touching_existing_pretooluse_hooks() {
+        let d = dir("nudgehooks");
+        let original = r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo check"}]}]}}"#;
+        fs::write(d.join("settings.json"), original).unwrap();
+
+        let p_cmd = prompt_hook_command("C:\\App\\paperrock-mcp.exe", "C:\\Mem", Some("C:\\WS"), true);
+        let t_cmd = tool_hook_command("C:\\App\\paperrock-mcp.exe", "C:\\Mem", true);
+        assert!(p_cmd.contains("--prompt-hook") && p_cmd.contains("--workspace \"C:/WS\"") && p_cmd.contains("--trust local"));
+        assert!(t_cmd.contains("--tool-hook") && t_cmd.contains("--trust local"));
+
+        install_hook(&d, CMD).unwrap();
+        install_nudge_hooks(&d, &p_cmd, &t_cmd).unwrap();
+        let st = status_all(&d, CMD, Some(&p_cmd), Some(&t_cmd));
+        assert_eq!((st.hook.as_str(), st.prompt_hook.as_str(), st.tool_hook.as_str()), ("current", "current", "current"));
+
+        // existing user PreToolUse hook is untouched
+        let v: Value = serde_json::from_str(&fs::read_to_string(d.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
+        assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "echo check");
+
+        // remove_nudge_hooks leaves SessionStart and user's PreToolUse untouched
+        assert_eq!(remove_nudge_hooks(&d).unwrap(), 2);
+        let st2 = status_all(&d, CMD, Some(&p_cmd), Some(&t_cmd));
+        assert_eq!((st2.hook.as_str(), st2.prompt_hook.as_str(), st2.tool_hook.as_str()), ("current", "none", "none"));
+        let v2: Value = serde_json::from_str(&fs::read_to_string(d.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(v2["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
+        assert!(v2["hooks"].get("UserPromptSubmit").is_none());
+
+        // install_nudge_hooks again, then remove_hook clears all paperRock hooks
+        install_nudge_hooks(&d, &p_cmd, &t_cmd).unwrap();
+        assert_eq!(remove_hook(&d).unwrap(), 3);
+        let v3: Value = serde_json::from_str(&fs::read_to_string(d.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(v3["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
+        assert!(v3["hooks"].get("SessionStart").is_none());
+        let _ = fs::remove_dir_all(&d);
     }
 }

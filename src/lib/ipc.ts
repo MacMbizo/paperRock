@@ -34,13 +34,14 @@ export const searchNotes = (query: string) => invoke<SearchHit[]>("search", { qu
 export const readFolderNotes = (dir: string) => invoke<NoteFile[]>("read_folder_notes", { dir });
 
 export interface AiSettings {
-  provider: "claude" | "openai" | "ollama";
+  provider: "claude" | "gemini" | "openai" | "ollama";
   claude_model: string;
+  gemini_model: string;
   ollama_url: string;
   ollama_model: string;
   openai_url: string;
   openai_model: string;
-  embed_provider: "ollama" | "openai";
+  embed_provider: "ollama" | "gemini" | "openai";
   embed_model: string;
 }
 export interface Proposal {
@@ -138,6 +139,18 @@ export interface Memory {
   updates: string;
   /** lessons: when this applies */
   trigger: string;
+  /** growth lifecycle: "" (active) | "focus" | "guardrailed" | "parked" | "graduated" */
+  status: string;
+  /** YYYY-MM-DD check-in date for "focus" growth entries */
+  review_on: string;
+  /** linked rules or workspace notes ("memory:<slug>" | "note:<path>") */
+  linked: string[];
+  /** live ambient nudge mode: "" | "apply" | "whisper" | "coach" | "guardrail" | "private" */
+  nudge: string;
+  /** neutral 1-line operational hint safe for live injection */
+  cue: string;
+  /** file globs or command/event triggers (e.g. "*.tsx", "git-commit") */
+  file_globs: string[];
   body: string;
 }
 export interface InboxItem {
@@ -159,6 +172,7 @@ export interface MemoryDigest {
   last_review: number;
   growth_due: boolean;
   last_analysis: number;
+  focus_due: number;
 }
 export interface MemoryEdit {
   slug: string;
@@ -173,6 +187,9 @@ export interface MemoryEdit {
   tags: string[];
   expires: string;
   trigger: string;
+  nudge?: string;
+  cue?: string;
+  file_globs?: string[];
 }
 export const memoryList = () => invoke<MemoryListing>("memory_list");
 export const memoryDigest = () => invoke<MemoryDigest | null>("memory_digest");
@@ -185,9 +202,34 @@ export const memoryConfirm = (slug: string) => invoke<void>("memory_confirm", { 
 export const memoryForget = (slug: string) => invoke<void>("memory_forget", { slug });
 export const memoryMarkReviewed = () => invoke<void>("memory_mark_reviewed");
 export const memorySetDigestDays = (days: number) => invoke<void>("memory_set_digest_days", { days });
+export const memorySetGrowthStatus = (slug: string, status: string, reviewOn?: string | null) =>
+  invoke<void>("memory_set_growth_status", { slug, status, reviewOn: reviewOn ?? null });
+export const memoryLinkArtifact = (slug: string, target: string, markGuardrailed = false) =>
+  invoke<void>("memory_link_artifact", { slug, target, markGuardrailed });
+
+export interface NudgeMatch {
+  id: string;
+  source: "memory" | "skill" | string;
+  name: string;
+  mode: string;
+  cue: string;
+  matched_by: string;
+  score: number;
+}
+export interface NudgeTestResult {
+  llm: NudgeMatch[];
+  private: NudgeMatch[];
+  context: string;
+}
+export const memorySetCue = (slug: string, nudge: string, cue: string, trigger: string, fileGlobs: string[]) =>
+  invoke<void>("memory_set_cue", { slug, nudge, cue, trigger, fileGlobs });
+export const memoryTestNudge = (prompt: string, filePath: string | null, command: string | null, localClient: boolean) =>
+  invoke<NudgeTestResult>("memory_test_nudge", { prompt, filePath, command, localClient });
 
 export interface ClaudeSetupStatus {
   hook: "none" | "current" | "outdated" | "error";
+  prompt_hook: "none" | "current" | "outdated" | "error";
+  tool_hook: "none" | "current" | "outdated" | "error";
   hook_command: string | null;
   claude_md: boolean;
   error: string | null;
@@ -196,11 +238,15 @@ export interface ClaudeSetupPreview {
   settings_path: string;
   claude_md_path: string;
   command: string;
+  prompt_command: string | null;
+  tool_command: string | null;
   snippet: string;
 }
 export const claudeSetupStatus = (includeLocal: boolean) => invoke<ClaudeSetupStatus>("claude_setup_status", { includeLocal });
-export const claudeSetupPreview = (includeLocal: boolean) => invoke<ClaudeSetupPreview>("claude_setup_preview", { includeLocal });
-export const claudeSetupInstall = (includeLocal: boolean) => invoke<ClaudeSetupStatus>("claude_setup_install", { includeLocal });
+export const claudeSetupPreview = (includeLocal: boolean, includeNudges = false) =>
+  invoke<ClaudeSetupPreview>("claude_setup_preview", { includeLocal, includeNudges });
+export const claudeSetupInstall = (includeLocal: boolean, includeNudges = false) =>
+  invoke<ClaudeSetupStatus>("claude_setup_install", { includeLocal, includeNudges });
 export const claudeSetupRemove = (includeLocal: boolean) => invoke<ClaudeSetupStatus>("claude_setup_remove", { includeLocal });
 
 export interface ProjectInfo {

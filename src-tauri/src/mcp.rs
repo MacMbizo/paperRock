@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use crate::{library, memory, semantic_memory};
+use crate::{library, memory, nudge, semantic_memory};
 
 pub struct Ctx {
     /// the notes workspace (empty path when the server runs with a memory vault only)
@@ -390,6 +390,15 @@ pub struct Cli {
     /// run as a Claude Code SessionStart hook: read the hook JSON from stdin, derive the project from its `cwd`,
     /// print the briefing, and never fail loudly (a broken hook must not get in the way of starting a session)
     pub hook: bool,
+    /// run as a Claude Code UserPromptSubmit hook
+    pub prompt_hook: bool,
+    /// run as a Claude Code PreToolUse hook
+    pub tool_hook: bool,
+    /// CLI whisper query for the local-only band ("<prompt text>")
+    pub whisper: Option<String>,
+    pub file: Option<String>,
+    pub command: Option<String>,
+    pub session: Option<String>,
     /// a review action run by a person (e.g. from a Claude Code mod's buttons), never an MCP tool:
     /// "inbox" | "approve" | "reject" | "undo-approve" | "undo-reject" | "mark-reviewed", with the memory id if any
     pub review: Option<(String, Option<String>)>,
@@ -407,6 +416,13 @@ pub fn parse_args(args: &[String]) -> Result<Cli, String> {
                 cli.hook = true;
                 cli.briefing = true;
             }
+            "--prompt-hook" => cli.prompt_hook = true,
+            "--tool-hook" => cli.tool_hook = true,
+            "--whisper" => cli.whisper = Some(value("--whisper")?),
+            "--file" => cli.file = Some(value("--file")?),
+            "--command" => cli.command = Some(value("--command")?),
+            "--session" => cli.session = Some(value("--session")?),
+            "--workspace" => cli.workspace = Some(value("--workspace")?),
             "--inbox" => cli.review = Some(("inbox".into(), None)),
             "--mark-reviewed" => cli.review = Some(("mark-reviewed".into(), None)),
             f @ ("--approve" | "--reject" | "--undo-approve" | "--undo-reject") => cli.review = Some((f[2..].to_string(), Some(value(f)?))),
@@ -454,9 +470,33 @@ pub fn project_from_hook_input(input: &str) -> Option<String> {
     cwd.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|s| !s.is_empty()).map(String::from)
 }
 
+fn cwd_project(v: &Value) -> Option<String> {
+    let cwd = v.get("cwd")?.as_str()?;
+    cwd.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|s| !s.is_empty()).map(String::from)
+}
+
+/// Hook envelope for `UserPromptSubmit` / `PreToolUse`. Never emits `permissionDecision`.
+pub fn hook_output(event_name: &str, context: &str) -> Option<Value> {
+    if context.trim().is_empty() {
+        return None;
+    }
+    Some(json!({
+        "hookSpecificOutput": {
+            "hookEventName": event_name,
+            "additionalContext": context
+        }
+    }))
+}
+
+fn fallback_workspace() -> Option<PathBuf> {
+    let dir = semantic_memory::app_config_dir()?;
+    let text = fs::read_to_string(dir.join("memory-settings.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    v.get("last_workspace").and_then(|s| s.as_str()).filter(|s| !s.trim().is_empty()).map(PathBuf::from)
+}
+
 pub fn run_cli(args: &[String]) -> i32 {
-    const USAGE: &str = "usage: paperrock-mcp [<workspace-folder>] [--vault <memory-folder>] [--allow-write] [--trust local|cloud]\n       paperrock-mcp --vault <memory-folder> --briefing [--project <name>] [--trust local|cloud]
-       paperrock-mcp --vault <memory-folder> --inbox | --approve <id> | --reject <id> | --undo-approve <id> | --undo-reject <id> | --mark-reviewed";
+    const USAGE: &str = "usage: paperrock-mcp [<workspace-folder>] [--vault <memory-folder>] [--allow-write] [--trust local|cloud]\n       paperrock-mcp --vault <memory-folder> --briefing [--project <name>] [--trust local|cloud]\n       paperrock-mcp --vault <memory-folder> --inbox | --approve <id> | --reject <id> | --undo-approve <id> | --undo-reject <id> | --mark-reviewed";
     let cli = match parse_args(args) {
         Ok(c) => c,
         Err(e) => {
@@ -468,12 +508,69 @@ pub fn run_cli(args: &[String]) -> i32 {
         eprintln!("{USAGE}");
         return 2;
     }
+    let is_hook_mode = cli.hook || cli.prompt_hook || cli.tool_hook;
     let vault = cli.vault.as_deref().map(PathBuf::from);
-    if let Some(v) = vault.as_ref().filter(|_| !cli.hook) {
+    if let Some(v) = vault.as_ref().filter(|_| !is_hook_mode) {
         if !v.join("_vault.yaml").is_file() {
             eprintln!("not a paperRock memory vault (no _vault.yaml): {}", v.display());
             return 2;
         }
+    }
+    if cli.prompt_hook {
+        let Some(v) = vault.as_ref().filter(|v| v.join("_vault.yaml").is_file()) else { return 0 };
+        let mut input = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut input);
+        let Ok(payload) = serde_json::from_str::<Value>(input.trim()) else { return 0 };
+        let prompt = payload.get("prompt").and_then(|p| p.as_str()).unwrap_or("");
+        if prompt.trim().is_empty() {
+            return 0;
+        }
+        let session = payload.get("session_id").and_then(|s| s.as_str()).or(cli.session.as_deref());
+        let project = cli.project.clone().or_else(|| cwd_project(&payload));
+        let ws = cli.workspace.as_deref().map(PathBuf::from).or_else(fallback_workspace);
+        let res = nudge::evaluate_prompt(v, ws.as_deref(), cli.local, project.as_deref(), prompt, session, true, true);
+        if let Some(out) = hook_output("UserPromptSubmit", &res.context) {
+            println!("{out}");
+        }
+        return 0;
+    }
+    if cli.tool_hook {
+        let Some(v) = vault.as_ref().filter(|v| v.join("_vault.yaml").is_file()) else { return 0 };
+        let mut input = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut input);
+        let Ok(payload) = serde_json::from_str::<Value>(input.trim()) else { return 0 };
+        let tool_name = payload.get("tool_name").and_then(|t| t.as_str()).unwrap_or("");
+        let tool_input = payload.get("tool_input").unwrap_or(&Value::Null);
+        let file_path = tool_input
+            .get("file_path")
+            .or_else(|| tool_input.get("notebook_path"))
+            .or_else(|| tool_input.get("path"))
+            .and_then(|s| s.as_str());
+        let command = tool_input.get("command").and_then(|s| s.as_str());
+        let session = payload.get("session_id").and_then(|s| s.as_str()).or(cli.session.as_deref());
+        let project = cli.project.clone().or_else(|| cwd_project(&payload));
+        let res = nudge::evaluate_tool(v, cli.local, project.as_deref(), tool_name, file_path, command, session, true);
+        if let Some(out) = hook_output("PreToolUse", &res.context) {
+            println!("{out}");
+        }
+        return 0;
+    }
+    if let Some(prompt_text) = &cli.whisper {
+        let Some(v) = &vault else {
+            println!("{}", json!({"ok": false, "error": "--whisper needs --vault"}));
+            return 2;
+        };
+        let w = nudge::evaluate_whisper(
+            v,
+            cli.project.as_deref(),
+            prompt_text,
+            cli.file.as_deref(),
+            cli.command.as_deref(),
+            cli.session.as_deref(),
+            true,
+        );
+        println!("{}", json!({"ok": true, "whisper": w}));
+        return 0;
     }
     if cli.hook {
         let Some(v) = &vault else { return 0 };
@@ -807,7 +904,19 @@ mod tests {
         assert!(a(&["--bogus"]).is_err());
         let h = a(&["--vault", "C:/mem", "--hook"]).unwrap();
         assert!(h.hook && h.briefing);
+        let p = a(&["--vault", "C:/mem", "--workspace", "C:/ws", "--prompt-hook", "--trust", "local"]).unwrap();
+        assert!(p.prompt_hook && p.local && p.workspace.as_deref() == Some("C:/ws"));
+        let t = a(&["--vault", "C:/mem", "--tool-hook"]).unwrap();
+        assert!(t.tool_hook);
+        let w = a(&["--vault", "C:/mem", "--whisper", "design", "--file", "a.css", "--command", "git status", "--session", "s1"]).unwrap();
+        assert_eq!((w.whisper.as_deref(), w.file.as_deref(), w.command.as_deref(), w.session.as_deref()), (Some("design"), Some("a.css"), Some("git status"), Some("s1")));
         assert!(a(&["one", "two"]).is_err());
+
+        assert!(hook_output("PreToolUse", "").is_none());
+        let out = hook_output("PreToolUse", "Check tests").unwrap();
+        assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+        assert_eq!(out["hookSpecificOutput"]["additionalContext"], "Check tests");
+        assert!(out["hookSpecificOutput"].get("permissionDecision").is_none(), "PreToolUse must never emit permissionDecision");
     }
 
     #[test]

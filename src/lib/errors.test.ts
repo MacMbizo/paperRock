@@ -8,6 +8,7 @@ describe("friendlyError", () => {
     expect(t).toMatch(/Details: no proposal/);
     expect(friendlyError(new Error("error sending request for url"))).toMatch(/Ollama/);
     expect(friendlyError("HTTP 401: invalid x-api-key")).toMatch(/API key/);
+    expect(friendlyError("Gemini API error: API key not valid. Please pass a valid API key.")).toMatch(/API key/);
   });
   it("falls back to the raw text", () => {
     expect(friendlyError("weird")).toBe("Something went wrong: weird");

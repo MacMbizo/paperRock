@@ -2,7 +2,6 @@ import type { AiSettings } from "./ipc";
 
 export const OPENAI_PRESETS: { label: string; url: string }[] = [
   { label: "OpenAI", url: "https://api.openai.com/v1" },
-  { label: "Google Gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai" },
   { label: "OpenRouter", url: "https://openrouter.ai/api/v1" },
   { label: "Groq", url: "https://api.groq.com/openai/v1" },
   { label: "Mistral", url: "https://api.mistral.ai/v1" },
@@ -11,17 +10,22 @@ export const OPENAI_PRESETS: { label: string; url: string }[] = [
 
 export const PROVIDER_LABEL: Record<AiSettings["provider"], string> = {
   claude: "Claude",
+  gemini: "Google Gemini",
   openai: "OpenAI-compatible",
   ollama: "Ollama (local)",
 };
 
 /** The model currently selected for the active provider. */
 export function activeModel(s: AiSettings): string {
-  return s.provider === "ollama" ? s.ollama_model : s.provider === "openai" ? s.openai_model : s.claude_model;
+  if (s.provider === "ollama") return s.ollama_model;
+  if (s.provider === "gemini") return s.gemini_model;
+  if (s.provider === "openai") return s.openai_model;
+  return s.claude_model;
 }
 
 export function withModel(s: AiSettings, model: string): AiSettings {
   if (s.provider === "ollama") return { ...s, ollama_model: model };
+  if (s.provider === "gemini") return { ...s, gemini_model: model };
   if (s.provider === "openai") return { ...s, openai_model: model };
   return { ...s, claude_model: model };
 }

@@ -4,9 +4,9 @@ import { alwaysNotice, attentionCount, groupByType, matchesQuery, parseTags, sha
 
 const mem = (over: Partial<Memory>): Memory => ({
   slug: "a", name: "A", description: "d", mtype: "preference", scope: "global", surface: "digest", share: "any", confidence: "medium",
-  source: "observed", origin: "", created: "", last_confirmed: "", expires: "", tags: [], updates: "", body: "b", trigger: "", ...over,
+  source: "observed", origin: "", created: "", last_confirmed: "", expires: "", tags: [], updates: "", body: "b", trigger: "", status: "", review_on: "", linked: [], nudge: "", cue: "", file_globs: [], ...over,
 });
-const digest = (over: Partial<MemoryDigest>): MemoryDigest => ({ inbox: 0, new: [], updated: [], always: [], stale: 0, digest_days: 7, due: false, last_review: 0, growth_due: false, last_analysis: 0, ...over });
+const digest = (over: Partial<MemoryDigest>): MemoryDigest => ({ inbox: 0, new: [], updated: [], always: [], stale: 0, digest_days: 7, due: false, last_review: 0, growth_due: false, last_analysis: 0, focus_due: 0, ...over });
 
 describe("memory helpers", () => {
   it("groups by type in display order and drops empty groups", () => {
@@ -37,6 +37,7 @@ describe("memory helpers", () => {
     expect(attentionCount(digest({ inbox: 2, new: [mem({})], due: false }))).toBe(2);
     expect(attentionCount(digest({ inbox: 2, new: [mem({})], updated: [mem({})], due: true }))).toBe(4);
     expect(attentionCount(digest({ growth_due: true }))).toBe(1);
+    expect(attentionCount(digest({ growth_due: true, focus_due: 2 }))).toBe(3);
   });
 
   it("flags watch-out changes straight away", () => {

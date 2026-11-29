@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as ipc from "./ipc";
 import { setupSteps, type Step } from "./memorySetup";
 
@@ -12,6 +12,9 @@ export interface MemorySetup {
   /** the "include local-only notes" choice for the session-start hook */
   includeLocal: boolean;
   setIncludeLocal: (v: boolean) => void;
+  /** whether to also install real-time UserPromptSubmit + PreToolUse nudge hooks */
+  includeNudges: boolean;
+  setIncludeNudges: (v: boolean) => void;
   refresh: () => Promise<void>;
   error: string;
 }
@@ -23,7 +26,9 @@ export function useMemorySetup(): MemorySetup {
   const [mcp, setMcp] = useState<ipc.McpRegistration | null>(null);
   const [claude, setClaude] = useState<ipc.ClaudeSetupStatus | null>(null);
   const [includeLocal, setIncludeLocal] = useState(false);
+  const [includeNudges, setIncludeNudges] = useState(false);
   const [error, setError] = useState("");
+  const nudgesSynced = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -33,7 +38,12 @@ export function useMemorySetup(): MemorySetup {
       setExe(await ipc.mcpInfo().catch(() => null));
       if (i.status.exists) {
         setMcp(await ipc.claudeMcpStatus().catch(() => "unknown" as const));
-        setClaude(await ipc.claudeSetupStatus(includeLocal).catch(() => null));
+        const st = await ipc.claudeSetupStatus(includeLocal).catch(() => null);
+        setClaude(st);
+        if (!nudgesSynced.current && st) {
+          nudgesSynced.current = true;
+          if (st.prompt_hook !== "none" || st.tool_hook !== "none") setIncludeNudges(true);
+        }
       } else {
         setMcp(null);
         setClaude(null);
@@ -54,5 +64,5 @@ export function useMemorySetup(): MemorySetup {
     [info, exe, mcp, claude],
   );
 
-  return { info, exe, mcp, claude, steps, includeLocal, setIncludeLocal, refresh, error };
+  return { info, exe, mcp, claude, steps, includeLocal, setIncludeLocal, includeNudges, setIncludeNudges, refresh, error };
 }
