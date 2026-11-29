@@ -137,7 +137,7 @@ describe("health helpers", () => {
   });
 });
 
-import { joinScope, memoryTitle, projectNames, splitScope } from "./memory";
+import { joinScope, linkedMemoriesForNote, memoryTitle, projectNames, splitScope } from "./memory";
 
 describe("scope helpers", () => {
   it("splits and joins scopes", () => {
@@ -153,5 +153,11 @@ describe("scope helpers", () => {
     expect(projectNames([m("project:b"), m("global"), m("project:a"), m("project:b")])).toEqual(["a", "b"]);
     expect(memoryTitle({ name: "dark-mode", description: " Prefers dark mode " })).toBe("Prefers dark mode");
     expect(memoryTitle({ name: "dark-mode", description: "" })).toBe("dark-mode");
+  });
+
+  it("finds memories linked to a specific workspace note", () => {
+    const a = mem({ slug: "a", linked: ["note:Work/Spec.md", "memory:rule-1"] });
+    const b = mem({ slug: "b", linked: ["note:Other.md"] });
+    expect(linkedMemoriesForNote([a, b], "work/spec.md").map((m) => m.slug)).toEqual(["a"]);
   });
 });

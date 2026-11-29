@@ -14,6 +14,7 @@ use crate::{library, memory, semantic_memory};
 
 const COOLDOWN_FILE: &str = "_nudges.json";
 const SESSION_TTL_SECS: u64 = 7 * 86400;
+const ACTIVITY_LIMIT: usize = 40;
 const SEMANTIC_THRESHOLD: f32 = 0.62;
 const MAX_APPLY_PER_TURN: usize = 2;
 const MAX_VISIBLE_PER_TURN: usize = 1;
@@ -48,6 +49,19 @@ pub struct MatchResult {
     pub context: String,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ActivityEntry {
+    pub ts: u64,
+    pub id: String,
+    pub name: String,
+    pub source: String,
+    pub mode: String,
+    pub cue: String,
+    pub matched_by: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub feedback: String,
+}
+
 #[derive(Serialize, Deserialize, Default, Debug)]
 struct SessionState {
     updated: u64,
@@ -57,6 +71,10 @@ struct SessionState {
 #[derive(Serialize, Deserialize, Default, Debug)]
 struct CooldownStore {
     sessions: HashMap<String, SessionState>,
+    #[serde(default)]
+    history: Vec<ActivityEntry>,
+    #[serde(default)]
+    snoozed_until: HashMap<String, u64>,
 }
 
 fn words_all(text: &str) -> Vec<String> {
@@ -560,6 +578,11 @@ fn load_cooldown(vault: &Path) -> CooldownStore {
 fn save_cooldown(vault: &Path, mut store: CooldownStore, now: u64) {
     memory::ensure_gitignore(vault);
     store.sessions.retain(|_, s| now.saturating_sub(s.updated) <= SESSION_TTL_SECS);
+    store.snoozed_until.retain(|_, until| *until > now);
+    if store.history.len() > ACTIVITY_LIMIT {
+        let drop_n = store.history.len() - ACTIVITY_LIMIT;
+        store.history.drain(0..drop_n);
+    }
     if let Ok(text) = serde_json::to_string(&store) {
         let tmp = vault.join(format!("{COOLDOWN_FILE}.tmp"));
         if fs::write(&tmp, text).is_ok() {
@@ -574,6 +597,15 @@ fn seen_set(store: &CooldownStore, key: Option<&str>) -> HashSet<String> {
         .unwrap_or_default()
 }
 
+fn snoozed_set(store: &CooldownStore, now: u64) -> HashSet<String> {
+    store
+        .snoozed_until
+        .iter()
+        .filter(|(_, until)| **until > now)
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
 fn record_shown(vault: &Path, mut store: CooldownStore, key: Option<&str>, items: &[Match]) {
     let Some(k) = key.map(str::trim).filter(|s| !s.is_empty()) else { return };
     if items.is_empty() {
@@ -584,8 +616,60 @@ fn record_shown(vault: &Path, mut store: CooldownStore, key: Option<&str>, items
     entry.updated = now;
     for m in items {
         entry.shown.insert(m.id.clone(), now);
+        store.history.push(ActivityEntry {
+            ts: now,
+            id: m.id.clone(),
+            name: m.name.clone(),
+            source: m.source.clone(),
+            mode: m.mode.clone(),
+            cue: m.cue.clone(),
+            matched_by: m.matched_by.clone(),
+            feedback: String::new(),
+        });
     }
     save_cooldown(vault, store, now);
+}
+
+pub fn recent_activity(vault: &Path) -> Vec<ActivityEntry> {
+    load_cooldown(vault).history.into_iter().rev().take(30).collect()
+}
+
+pub fn record_feedback(vault: &Path, id: &str, action: &str) -> Result<(), String> {
+    let now = memory::now_secs();
+    let mut store = load_cooldown(vault);
+    let label = match action {
+        "helpful" => {
+            if let Some(slug) = id.strip_prefix("memory:") {
+                let _ = memory::confirm(vault, slug);
+            }
+            "helpful"
+        }
+        "noisy" => {
+            store.snoozed_until.insert(id.to_string(), now + 7 * 86400);
+            "noisy"
+        }
+        "snooze" => {
+            store.snoozed_until.insert(id.to_string(), now + 86400);
+            "snoozed"
+        }
+        "disable" => {
+            if let Some(slug) = id.strip_prefix("memory:") {
+                if let Some(m) = memory::list_all(vault).saved.into_iter().find(|x| x.slug == slug) {
+                    memory::set_cue(vault, slug, "", &m.cue, &m.trigger, m.file_globs)?;
+                }
+            }
+            store.snoozed_until.remove(id);
+            "disabled"
+        }
+        _ => return Err("unknown feedback action".into()),
+    };
+    for e in &mut store.history {
+        if e.id == id {
+            e.feedback = label.into();
+        }
+    }
+    save_cooldown(vault, store, now);
+    Ok(())
 }
 
 pub fn evaluate_prompt(
@@ -600,9 +684,12 @@ pub fn evaluate_prompt(
 ) -> MatchResult {
     let (llm_raw, priv_raw) = match_prompt_candidates(vault, workspace, local_client, project, prompt, semantic);
     let store = load_cooldown(vault);
-    let seen = if record_cooldown { seen_set(&store, session_id) } else { HashSet::new() };
+    let snoozed = snoozed_set(&store, memory::now_secs());
+    let mut seen = if record_cooldown { seen_set(&store, session_id) } else { HashSet::new() };
+    seen.extend(snoozed.iter().cloned());
     let priv_key = session_id.map(|s| format!("private:{s}"));
-    let seen_priv = if record_cooldown { seen_set(&store, priv_key.as_deref()) } else { HashSet::new() };
+    let mut seen_priv = if record_cooldown { seen_set(&store, priv_key.as_deref()) } else { HashSet::new() };
+    seen_priv.extend(snoozed);
     let (llm, private) = apply_budget(llm_raw, priv_raw, &seen, &seen_priv);
     if record_cooldown {
         record_shown(vault, store, session_id, &llm);
@@ -623,9 +710,12 @@ pub fn evaluate_tool(
 ) -> MatchResult {
     let (llm_raw, priv_raw) = match_tool_candidates(vault, local_client, project, tool_name, file_path, command);
     let store = load_cooldown(vault);
-    let seen = if record_cooldown { seen_set(&store, session_id) } else { HashSet::new() };
+    let snoozed = snoozed_set(&store, memory::now_secs());
+    let mut seen = if record_cooldown { seen_set(&store, session_id) } else { HashSet::new() };
+    seen.extend(snoozed.iter().cloned());
     let priv_key = session_id.map(|s| format!("private:{s}"));
-    let seen_priv = if record_cooldown { seen_set(&store, priv_key.as_deref()) } else { HashSet::new() };
+    let mut seen_priv = if record_cooldown { seen_set(&store, priv_key.as_deref()) } else { HashSet::new() };
+    seen_priv.extend(snoozed);
     let (llm, private) = apply_budget(llm_raw, priv_raw, &seen, &seen_priv);
     if record_cooldown {
         record_shown(vault, store, session_id, &llm);
@@ -653,8 +743,10 @@ pub fn evaluate_whisper(
         priv_raw.extend(p);
     }
     let store = load_cooldown(vault);
+    let snoozed = snoozed_set(&store, memory::now_secs());
     let priv_key = session_id.map(|s| format!("private:{s}"));
-    let seen_priv = if record_cooldown { seen_set(&store, priv_key.as_deref()) } else { HashSet::new() };
+    let mut seen_priv = if record_cooldown { seen_set(&store, priv_key.as_deref()) } else { HashSet::new() };
+    seen_priv.extend(snoozed);
     let (_, private) = apply_budget(vec![], priv_raw, &HashSet::new(), &seen_priv);
     if record_cooldown {
         record_shown(vault, store, priv_key.as_deref(), &private);
@@ -812,5 +904,30 @@ mod tests {
         let miss = evaluate_prompt(&v, Some(&ws), false, None, "How do I rebase a git branch?", None, false, false);
         assert!(miss.llm.is_empty());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn activity_history_and_feedback_snooze_or_disable_cues() {
+        let v = vault("activity");
+        add_mem(&v, "Design cue", "lesson", "any", "design", "Use clear visual hierarchy.", "coach", &[], "Hierarchy details");
+        let hit = evaluate_prompt(&v, None, false, None, "Help with design layout", Some("s-1"), true, false);
+        assert_eq!(hit.llm.len(), 1);
+        let id = hit.llm[0].id.clone();
+
+        let feed = recent_activity(&v);
+        assert_eq!(feed.len(), 1);
+        assert_eq!(feed[0].id, id);
+
+        record_feedback(&v, &id, "snooze").unwrap();
+        assert_eq!(recent_activity(&v)[0].feedback, "snoozed");
+        let blocked = evaluate_prompt(&v, None, false, None, "Help with design layout", Some("s-2"), true, false);
+        assert!(blocked.llm.is_empty(), "snoozed cue should stay quiet across sessions");
+
+        record_feedback(&v, &id, "disable").unwrap();
+        let saved = memory::list_all(&v).saved;
+        let mem = saved.iter().find(|m| format!("memory:{}", m.slug) == id).unwrap();
+        assert_eq!(mem.nudge, "");
+        assert_eq!(mem.cue, "Use clear visual hierarchy.");
+        let _ = fs::remove_dir_all(v.parent().unwrap());
     }
 }

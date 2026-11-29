@@ -6,7 +6,7 @@ import { filterCommands, parsePaletteInput, type PaletteAction, type PaletteMode
 import { askText } from "../lib/dialogs";
 import { TYPE_LABELS, matchesQuery, memoryTitle } from "../lib/memory";
 import { scorePct } from "../lib/semantic";
-import { applyTheme, loadTheme, MODES, saveTheme } from "../lib/theme";
+import { applyTheme, loadTheme, MODES, nextStyle, saveTheme, STYLES } from "../lib/theme";
 import { useStore } from "../store";
 
 const MODES_ORDER: { id: PaletteMode; label: string; hint: string }[] = [
@@ -27,6 +27,9 @@ export function CommandPalette() {
   const newFolder = useStore((s) => s.newFolder);
   const openMemory = useStore((s) => s.openMemory);
   const openGraph = useStore((s) => s.openGraph);
+  const openAsk = useStore((s) => s.openAsk);
+  const openDailyNote = useStore((s) => s.openDailyNote);
+  const openPromoteMemory = useStore((s) => s.openPromoteMemory);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
   const openSplit = useStore((s) => s.openSplit);
   const closeSplit = useStore((s) => s.closeSplit);
@@ -35,6 +38,7 @@ export function CommandPalette() {
   const setAiSettingsOpen = useStore((s) => s.setAiSettingsOpen);
   const hasWorkspace = useStore((s) => !!s.workspace);
   const current = useStore((s) => s.current);
+  const body = useStore((s) => s.body);
   const split = useStore((s) => s.split);
   const hasMemory = useStore((s) => !!s.memoryDigest);
 
@@ -117,6 +121,28 @@ export function CommandPalette() {
   const actions: PaletteAction[] = [
     ...(hasWorkspace
       ? [
+          {
+            id: "daily-note",
+            section: "Notes",
+            label: "Open today's daily note",
+            shortcut: "Ctrl+D",
+            keywords: "journal log today",
+            run: () => {
+              close();
+              void openDailyNote();
+            },
+          },
+          {
+            id: "ask-notes",
+            section: "Notes",
+            label: "Ask your notes…",
+            shortcut: "Ctrl+Shift+A",
+            keywords: "ai qa question search citations",
+            run: () => {
+              close();
+              void openAsk();
+            },
+          },
           {
             id: "new-note",
             section: "Notes",
@@ -215,12 +241,42 @@ export function CommandPalette() {
               void saveNow();
             },
           },
+          ...(hasMemory
+            ? [
+                {
+                  id: "promote-memory",
+                  section: "Memory",
+                  label: "Save current note to Agent memory",
+                  keywords: "remember lesson rule cue",
+                  run: () => {
+                    close();
+                    openPromoteMemory(current, body.slice(0, 800));
+                  },
+                },
+              ]
+            : []),
         ]
       : []),
     {
+      id: "cycle-style",
+      section: "Appearance",
+      label: "Cycle visual style (Editorial / Swiss / Graphite / Neural IDE / Phosphor Lab)",
+      keywords: "theme skin visual editorial swiss graphite coding nerdy neural phosphor",
+      run: () => {
+        const cur = loadTheme();
+        const style = nextStyle(cur.style);
+        const next = { ...cur, style };
+        applyTheme(next);
+        saveTheme(next);
+        const label = STYLES.find((x) => x.id === style)?.label ?? style;
+        useStore.getState().pushToast("info", `Visual style set to ${label}.`);
+        close();
+      },
+    },
+    {
       id: "cycle-theme",
       section: "Appearance",
-      label: "Cycle theme (Light / Dark / System)",
+      label: "Cycle color mode (Light / Dark / System)",
       keywords: "color dark light",
       run: () => {
         const cur = loadTheme();

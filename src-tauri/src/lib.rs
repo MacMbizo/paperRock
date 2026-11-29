@@ -1127,6 +1127,16 @@ fn memory_test_nudge(
     Ok(nudge::MatchResult { llm, private, context })
 }
 
+#[tauri::command]
+fn memory_nudge_activity(app: tauri::AppHandle) -> Result<Vec<nudge::ActivityEntry>, String> {
+    Ok(nudge::recent_activity(&vault_of(&app)?))
+}
+
+#[tauri::command]
+fn memory_nudge_feedback(app: tauri::AppHandle, id: String, action: String) -> Result<(), String> {
+    nudge::record_feedback(&vault_of(&app)?, &id, &action)
+}
+
 // ---- projects and creating memories ------------------------------------------------
 
 #[tauri::command]
@@ -1438,6 +1448,146 @@ async fn semantic_search(query: String, k: usize, ws: State<'_, Workspace>, app:
     Ok(embed::rank(&index, &v.remove(0), k.clamp(1, 50)))
 }
 
+fn keyword_rank_notes(root: &Path, question: &str, k: usize) -> Vec<String> {
+    let tokens: Vec<String> = question
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 3)
+        .map(String::from)
+        .collect();
+    let mut files = vec![];
+    collect_md(root, &mut files);
+    let mut scored: Vec<(usize, String)> = files
+        .into_iter()
+        .map(|f| {
+            let rel = rel_string(root, &f);
+            let text = fs::read_to_string(&f).unwrap_or_default().to_lowercase();
+            let rel_low = rel.to_lowercase();
+            let mut score = 0usize;
+            for tok in &tokens {
+                if rel_low.contains(tok) {
+                    score += 3;
+                }
+                if text.contains(tok) {
+                    score += 1;
+                }
+            }
+            (score, rel)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let hits: Vec<String> = scored.iter().filter(|(s, _)| *s > 0).take(k).map(|(_, r)| r.clone()).collect();
+    if hits.is_empty() {
+        scored.into_iter().take(k).map(|(_, r)| r).collect()
+    } else {
+        hits
+    }
+}
+
+#[tauri::command]
+async fn ai_ask_notes(question: String, ws: State<'_, Workspace>, app: tauri::AppHandle) -> Result<ai::AskAnswer, String> {
+    if question.trim().is_empty() {
+        return Err("ask a question first".into());
+    }
+    let r = root(&ws)?;
+    let settings = load_settings(&app);
+    let index = load_index(&index_path(&app, &r)?);
+    let mut paths: Vec<String> = vec![];
+    if !index.entries.is_empty() && index.provider == settings.embed_provider && index.model == settings.embed_model {
+        if let Ok(mut vecs) = embed::embed(&settings, embed_key(&settings), &[question.clone()]).await {
+            if let Some(qvec) = vecs.pop() {
+                paths = embed::rank(&index, &qvec, 6).into_iter().map(|h| h.path).collect();
+            }
+        }
+    }
+    if paths.is_empty() {
+        paths = keyword_rank_notes(&r, &question, 6);
+    }
+    let mut passages: Vec<(String, String)> = vec![];
+    for p in paths {
+        if let Ok(full) = fs::read_to_string(resolve(&r, &p)?) {
+            let excerpt: String = full.chars().take(2500).collect();
+            passages.push((p, excerpt));
+        }
+    }
+    ai::ask_notes(&settings, api_key(&settings), &question, &passages).await
+}
+
+fn asset_mime(ext: &str) -> Option<&'static str> {
+    match ext.to_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+fn sanitize_asset_name(name: &str) -> Result<(String, &'static str), String> {
+    let p = Path::new(name);
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let mime = asset_mime(&ext).ok_or_else(|| "unsupported image type (use png, jpg, webp, or gif)".to_string())?;
+    let canonical_ext = if ext == "jpeg" { "jpg" } else { ext.as_str() };
+    let raw_stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+    let mut clean: String = raw_stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    clean = clean.trim_matches('-').to_string();
+    if clean.is_empty() {
+        clean = "image".into();
+    }
+    Ok((format!("{clean}.{canonical_ext}"), mime))
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = *chunk.get(1).unwrap_or(&0) as usize;
+        let b2 = *chunk.get(2).unwrap_or(&0) as usize;
+        out.push(TABLE[b0 >> 2] as char);
+        out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
+        out.push(if chunk.len() > 1 { TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[b2 & 0x3f] as char } else { '=' });
+    }
+    out
+}
+
+#[tauri::command]
+fn save_asset(name: String, data: Vec<u8>, ws: State<Workspace>) -> Result<String, String> {
+    if data.is_empty() {
+        return Err("image is empty".into());
+    }
+    if data.len() > 15_728_640 {
+        return Err("image is too large (limit 15 MB)".into());
+    }
+    let r = root(&ws)?;
+    let (clean_name, _) = sanitize_asset_name(&name)?;
+    let (stem, ext) = clean_name.rsplit_once('.').unwrap_or(("image", "png"));
+    let stamp = UNIX_EPOCH.elapsed().map(|d| d.as_millis()).unwrap_or(0);
+    let rel = format!("assets/{stem}-{stamp}.{ext}");
+    let dest = resolve(&r, &rel)?;
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = dest.with_extension("tmp");
+    fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+    Ok(rel)
+}
+
+#[tauri::command]
+fn read_asset_data_url(path: String, ws: State<Workspace>) -> Result<String, String> {
+    let r = root(&ws)?;
+    let target = resolve(&r, &path)?;
+    let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let mime = asset_mime(ext).ok_or_else(|| "unsupported image extension".to_string())?;
+    let bytes = fs::read(&target).map_err(|e| e.to_string())?;
+    Ok(format!("data:{mime};base64,{}", base64_encode(&bytes)))
+}
+
 #[tauri::command]
 fn get_ai_settings(app: tauri::AppHandle) -> ai::Settings {
     load_settings(&app)
@@ -1536,11 +1686,16 @@ pub fn run() {
             memory_link_artifact,
             memory_set_cue,
             memory_test_nudge,
+            memory_nudge_activity,
+            memory_nudge_feedback,
             export_write,
             import_read,
+            save_asset,
+            read_asset_data_url,
             semantic_status,
             semantic_reindex,
             semantic_search,
+            ai_ask_notes,
             claude_dir,
             claude_read,
             claude_write,
@@ -1720,5 +1875,13 @@ mod tests {
         let ev2 = diff_snapshots(&prev, &next, &HashMap::new()).unwrap();
         assert!(ev2.tree_changed);
         assert_eq!(ev2.modified, vec!["a.md".to_string(), "b.md".to_string()]);
+    }
+
+    #[test]
+    fn asset_name_sanitization_and_base64_encoding() {
+        assert_eq!(sanitize_asset_name("My Diagram (2).JPEG").unwrap(), ("My-Diagram--2.jpg".into(), "image/jpeg"));
+        assert!(sanitize_asset_name("script.svg").is_err());
+        assert_eq!(base64_encode(b"hello"), "aGVsbG8=");
+        assert_eq!(base64_encode(b"hi"), "aGk=");
     }
 }

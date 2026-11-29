@@ -22,6 +22,7 @@ describe("editor markdown round trip", () => {
     blockquote: "> quoted text",
     "rule and paragraphs": "One\n\n---\n\nTwo",
     link: "A [link](https://example.com) here.",
+    image: "![Diagram](assets/arch.png)",
   };
   for (const [name, md] of Object.entries(stable)) {
     it(`keeps ${name} stable`, () => expect(roundTrip(md)).toBe(md));

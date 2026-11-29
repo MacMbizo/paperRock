@@ -86,7 +86,7 @@ function Card({ m, inbox, existing, open, projects, onToggle, onDone, onError }:
   const panelId = `mem-${inbox ? "i" : "s"}-${m.slug}`;
 
   return (
-    <div className="rounded border mb-2" style={border}>
+    <div className="ui-card mb-2.5" style={{ borderLeft: m.surface === "always" ? "3px solid var(--accent)" : undefined }}>
       <div className="flex items-start gap-2 px-3 py-2">
         <button type="button" className="flex-1 min-w-0 text-left" aria-expanded={open} aria-controls={panelId} onClick={onToggle}>
           <span className="flex items-center gap-2 flex-wrap">

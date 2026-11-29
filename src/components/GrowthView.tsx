@@ -148,9 +148,8 @@ function GrowthCard({
 
   return (
     <div
-      className="rounded border p-3 mb-2 text-sm"
+      className="ui-card p-3.5 text-sm"
       style={{
-        ...border,
         borderLeft: status === "focus" ? "3px solid var(--accent)" : undefined,
       }}
     >
@@ -422,18 +421,26 @@ export function GrowthView({ saved, inbox, renderCard, editingSlug, onToggleEdit
   const [testLocal, setTestLocal] = useState(false);
   const [testResult, setTestResult] = useState<ipc.NudgeTestResult | null>(null);
   const [testing, setTesting] = useState(false);
+  const [activity, setActivity] = useState<ipc.NudgeActivity[]>([]);
+  const [feedbackBusy, setFeedbackBusy] = useState<string | null>(null);
 
   const loadInfo = () => ipc.memoryGrowthInfo().then(setInfo).catch((e) => setErr(friendlyError(e)));
+  const loadActivity = () => ipc.memoryNudgeActivity().then(setActivity).catch(() => {});
 
   useEffect(() => {
+    let live = true;
     // initial fetch from the backend
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadInfo();
+    ipc.memoryNudgeActivity().then((a) => live && setActivity(a)).catch(() => {});
     ipc
       .getAiSettings()
       .then((s) => ipc.listModels({ ...s, provider: "ollama" }))
-      .then(setModels)
-      .catch(() => setModels([])); // Ollama not running: the picker just stays empty
+      .then((m) => live && setModels(m))
+      .catch(() => live && setModels([])); // Ollama not running: the picker just stays empty
+    return () => {
+      live = false;
+    };
   }, []);
 
   const run = async () => {
@@ -546,7 +553,7 @@ export function GrowthView({ saved, inbox, renderCard, editingSlug, onToggleEdit
         A private view of your strengths and watch-outs, drawn from the lessons, corrections and preferences you've saved. Growth notes stay local-only; rules or skills you create from them are neutral and shareable.
       </p>
 
-      <div className="rounded border p-3 mb-3 text-sm" style={border}>
+      <div className="ui-card p-4 mb-4 text-sm">
         {info && (
           <div className="text-xs mb-2" style={dim}>
             Runs {info.local ? <strong>on this machine</strong> : <strong>with {PROVIDER_LABEL[info.provider as ipc.AiSettings["provider"]] ?? "your cloud provider"}</strong>} using <strong>{info.model}</strong>. Last analysis: {analysisDate(info.last_analysis)}.
@@ -691,17 +698,83 @@ export function GrowthView({ saved, inbox, renderCard, editingSlug, onToggleEdit
         </div>
       </details>
 
+      <details className="ui-card mb-3">
+        <summary className="px-3 py-2 text-xs font-medium cursor-pointer select-none" style={dim}>
+          Recent live nudges ({activity.length})
+        </summary>
+        <div className="px-3 pb-3 text-xs space-y-2">
+          {activity.length === 0 ? (
+            <p style={dim}>
+              No live nudges logged yet. When Claude Code triggers a prompt or tool hook that matches an active cue, it appears here for 1-click tuning.
+            </p>
+          ) : (
+            activity.map((item, idx) => {
+              const slug = item.id.startsWith("memory:") ? item.id.slice("memory:".length) : null;
+              const isBusy = feedbackBusy === item.id;
+              const sendFeedback = async (action: "helpful" | "noisy" | "snooze" | "disable") => {
+                setFeedbackBusy(item.id);
+                try {
+                  await ipc.memoryNudgeFeedback(item.id, action);
+                  await loadActivity();
+                  if (action === "helpful" || action === "disable") onChanged();
+                  const msg =
+                    action === "helpful"
+                      ? `Confirmed "${item.name}".`
+                      : action === "snooze"
+                        ? `Snoozed "${item.name}" for 24h.`
+                        : action === "noisy"
+                          ? `Snoozed "${item.name}" for 7 days.`
+                          : `Turned off ambient cue for "${item.name}".`;
+                  onToast({ text: msg });
+                } catch (e) {
+                  setErr(friendlyError(e));
+                } finally {
+                  setFeedbackBusy(null);
+                }
+              };
+              return (
+                <div key={`${item.ts}:${item.id}:${idx}`} className="rounded border p-2.5" style={{ ...border, background: "var(--bg-side)" }}>
+                  <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                    <span className="px-1.5 py-0.5 rounded" style={{ background: "var(--bg-hover)" }}>{item.mode}</span>
+                    <strong>{item.name}</strong>
+                    <span style={dim}>· {item.matched_by}</span>
+                    {item.feedback && (
+                      <span className="px-1.5 py-0.5 rounded" style={{ background: "var(--bg-hover)", color: "var(--accent)" }}>
+                        {item.feedback}
+                      </span>
+                    )}
+                    <span className="ml-auto" style={dim}>{new Date(item.ts * 1000).toLocaleString()}</span>
+                  </div>
+                  <div className="mb-2">{item.cue}</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button type="button" className={btn} style={border} disabled={isBusy} onClick={() => void sendFeedback("helpful")}>Helpful</button>
+                    <button type="button" className={btn} style={border} disabled={isBusy} onClick={() => void sendFeedback("snooze")}>Snooze 24h</button>
+                    <button type="button" className={btn} style={border} disabled={isBusy} onClick={() => void sendFeedback("noisy")}>Too noisy (7d)</button>
+                    {slug && (
+                      <>
+                        <button type="button" className={btn} style={border} disabled={isBusy} onClick={() => void sendFeedback("disable")}>Turn off</button>
+                        <button type="button" className={btn} style={border} onClick={() => onOpenMemory(slug)}>Edit</button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </details>
+
       {focus.length > 0 && (
-        <div className="mb-4">
-          <h3 className="text-xs font-semibold uppercase mb-1" style={dim}>Active focus ({focus.length}/2)</h3>
-          {focus.map(renderGrowthCard)}
+        <div className="mb-5">
+          <h3 className="text-xs font-semibold uppercase tracking-wide mb-2" style={dim}>Active focus ({focus.length}/2)</h3>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">{focus.map(renderGrowthCard)}</div>
         </div>
       )}
 
       {activeGroups.map((g) => (
-        <div key={g.label} className="mb-3">
-          <h3 className="text-xs font-semibold uppercase mb-1" style={dim}>{g.label}</h3>
-          {g.items.map(renderGrowthCard)}
+        <div key={g.label} className="mb-5">
+          <h3 className="text-xs font-semibold uppercase tracking-wide mb-2" style={dim}>{g.label}</h3>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">{g.items.map(renderGrowthCard)}</div>
         </div>
       ))}
 

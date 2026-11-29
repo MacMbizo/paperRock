@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Editor } from "@tiptap/core";
 import { askText } from "../lib/dialogs";
+import { useStore } from "../store";
 import { Icon } from "./icons";
 
 interface ToolbarPos {
@@ -19,6 +20,9 @@ interface ToolbarPos {
 /** Floating selection toolbar anchored above selected text in the editor. */
 export function EditorToolbar({ editor }: { editor: Editor | null }) {
   const [state, setState] = useState<ToolbarPos | null>(null);
+  const current = useStore((s) => s.current);
+  const hasMemory = useStore((s) => !!s.memoryDigest);
+  const openPromoteMemory = useStore((s) => s.openPromoteMemory);
 
   useEffect(() => {
     if (!editor) return;
@@ -119,6 +123,27 @@ export function EditorToolbar({ editor }: { editor: Editor | null }) {
       {btn(state.isH3, "Heading 3", () => editor.chain().focus().toggleHeading({ level: 3 }).run(), <span className="font-semibold">H3</span>)}
       {btn(state.isQuote, "Quote", () => editor.chain().focus().toggleBlockquote().run(), <Icon name="quote" size={13} />)}
       {btn(state.isLink, "Link", () => void toggleLink(), <Icon name="link" size={13} />)}
+      {hasMemory && current && (
+        <>
+          <span className="mx-0.5 h-3.5 border-l" style={{ borderColor: "var(--border)" }} aria-hidden="true" />
+          <button
+            type="button"
+            title="Save selection as Agent memory"
+            aria-label="Save selection as Agent memory"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              const { from, to } = editor.state.selection;
+              const text = editor.state.doc.textBetween(from, to, "\n").trim();
+              if (text) openPromoteMemory(current, text);
+            }}
+            className="px-2 py-1 rounded text-xs hover:bg-[var(--bg-hover)] inline-flex items-center gap-1"
+            style={{ color: "var(--fg)" }}
+          >
+            <Icon name="memory" size={13} />
+            <span>Remember</span>
+          </button>
+        </>
+      )}
     </div>
   );
 }

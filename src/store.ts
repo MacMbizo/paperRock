@@ -8,6 +8,7 @@ import { addTab, closeTab as closeTabPure, dropUnder, isUnder, loadSavedTabs, re
 import { convertForImport, uniquePath } from "./lib/import";
 import { alwaysNotice } from "./lib/memory";
 import { TEMPLATES, defaultsFor, stringifySchema, type Schema } from "./lib/schema";
+import { dailyNotePath, dailyNoteTemplate } from "./lib/daily";
 import type { PaletteMode } from "./lib/commands";
 import { clampSidebarWidth, clampSplitRatio, loadLayout, saveLayout } from "./lib/layout";
 
@@ -34,6 +35,8 @@ interface State {
   batch: string | null;
   /** true while the link graph view is shown */
   graph: boolean;
+  /** true while the Ask Your Notes view is shown */
+  askOpen: boolean;
   aiSettingsOpen: boolean;
   /** which settings section to show when the dialog opens (null = the last one used) */
   settingsSection: string | null;
@@ -43,6 +46,10 @@ interface State {
   memoryTab: MemoryTab | null;
   /** optional memory slug to focus/expand inside Agent Memory */
   memoryFocusSlug: string | null;
+  /** increments when memories are created/updated outside MemoryPanel so listeners refresh */
+  memoryVersion: number;
+  /** prefilled draft for Save as Agent Memory modal */
+  promoteDraft: { notePath: string; text: string } | null;
   /** what needs review in the memory vault (null when there is no vault) */
   memoryDigest: ipc.MemoryDigest | null;
   paletteOpen: boolean;
@@ -73,9 +80,15 @@ interface State {
   openCollection: (dir: string) => Promise<void>;
   openBatch: (dir: string) => Promise<void>;
   openGraph: () => Promise<void>;
+  openAsk: () => Promise<void>;
+  setAskOpen: (open: boolean) => void;
+  openDailyNote: () => Promise<void>;
   openMemory: (tab?: MemoryTab | null, focusSlug?: string | null) => Promise<void>;
   setMemoryOpen: (open: boolean) => void;
   setMemoryTab: (tab: MemoryTab) => void;
+  bumpMemoryVersion: () => void;
+  openPromoteMemory: (notePath: string, text: string) => void;
+  closePromoteMemory: () => void;
   openPalette: (mode?: PaletteMode) => void;
   setPaletteOpen: (open: boolean) => void;
   setPaletteMode: (mode: PaletteMode) => void;
@@ -183,6 +196,7 @@ export const useStore = create<State>((set, get) => {
         collection: null,
         batch: null,
         graph: false,
+        askOpen: false,
         data: {},
         body: "",
         saveState: "idle",
@@ -207,11 +221,14 @@ export const useStore = create<State>((set, get) => {
     collection: null,
     batch: null,
     graph: false,
+    askOpen: false,
     aiSettingsOpen: false,
     settingsSection: null,
     memoryOpen: false,
     memoryTab: null,
     memoryFocusSlug: null,
+    memoryVersion: 0,
+    promoteDraft: null,
     memoryDigest: null,
     paletteOpen: false,
     paletteMode: "text",
@@ -262,6 +279,7 @@ export const useStore = create<State>((set, get) => {
           collection: null,
           batch: null,
           graph: false,
+          askOpen: false,
           memoryOpen: false,
           data,
           body,
@@ -308,13 +326,13 @@ export const useStore = create<State>((set, get) => {
     openCollection: (dir) =>
       guard(async () => {
         await flush();
-        set({ collection: dir, batch: null, graph: false, memoryOpen: false, current: null, data: {}, body: "", saveState: "idle", externalChange: false });
+        set({ collection: dir, batch: null, graph: false, askOpen: false, memoryOpen: false, current: null, data: {}, body: "", saveState: "idle", externalChange: false });
       }),
 
     openBatch: (dir) =>
       guard(async () => {
         await flush();
-        set({ batch: dir, collection: null, graph: false, memoryOpen: false, current: null, data: {}, body: "", saveState: "idle", externalChange: false });
+        set({ batch: dir, collection: null, graph: false, askOpen: false, memoryOpen: false, current: null, data: {}, body: "", saveState: "idle", externalChange: false });
       }),
 
     saveNow: async () => {
@@ -357,7 +375,29 @@ export const useStore = create<State>((set, get) => {
     openGraph: () =>
       guard(async () => {
         await flush();
-        set({ graph: true, batch: null, collection: null, memoryOpen: false, current: null, data: {}, body: "", saveState: "idle", externalChange: false });
+        set({ graph: true, batch: null, collection: null, askOpen: false, memoryOpen: false, current: null, data: {}, body: "", saveState: "idle", externalChange: false });
+      }),
+
+    openAsk: () =>
+      guard(async () => {
+        await flush();
+        set({ askOpen: true, graph: false, batch: null, collection: null, memoryOpen: false });
+      }),
+
+    setAskOpen: (askOpen) => set({ askOpen }),
+
+    openDailyNote: () =>
+      guard(async () => {
+        if (!get().workspace) return;
+        const path = dailyNotePath();
+        const hasPath = (nodes: ipc.TreeNode[]): boolean =>
+          nodes.some((n) => (n.is_dir ? hasPath(n.children) : n.path.toLowerCase() === path.toLowerCase()));
+        if (!hasPath(get().tree)) {
+          await ipc.createNote(path);
+          await ipc.writeNote(path, dailyNoteTemplate());
+          await get().refresh();
+        }
+        await get().openNote(path);
       }),
 
     openLink: (target) =>
@@ -384,6 +424,7 @@ export const useStore = create<State>((set, get) => {
         memoryOpen: true,
         memoryTab: tab ?? null,
         memoryFocusSlug: focusSlug ?? null,
+        askOpen: false,
         graph: false,
         collection: null,
         batch: null,
@@ -399,6 +440,12 @@ export const useStore = create<State>((set, get) => {
     },
 
     setMemoryTab: (memoryTab) => set({ memoryTab, memoryFocusSlug: null }),
+
+    bumpMemoryVersion: () => set((s) => ({ memoryVersion: s.memoryVersion + 1 })),
+
+    openPromoteMemory: (notePath, text) => set({ promoteDraft: { notePath, text } }),
+
+    closePromoteMemory: () => set({ promoteDraft: null }),
 
     openPalette: (mode = "text") => set({ paletteOpen: true, paletteMode: mode }),
 

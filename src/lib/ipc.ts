@@ -320,3 +320,26 @@ export const claudeMcpStatus = () => invoke<McpRegistration>("claude_mcp_status"
 
 export const claudeMcpFixPreview = (localClient: boolean) => invoke<string[]>("claude_mcp_fix_preview", { localClient });
 export const claudeMcpFixRun = (localClient: boolean) => invoke<string[]>("claude_mcp_fix_run", { localClient });
+
+export interface AskAnswer {
+  answer: string;
+  citations: string[];
+}
+export const aiAskNotes = (question: string) => invoke<AskAnswer>("ai_ask_notes", { question });
+
+export interface NudgeActivity {
+  ts: number;
+  id: string;
+  name: string;
+  source: string;
+  mode: string;
+  cue: string;
+  matched_by: string;
+  feedback?: string;
+}
+export const memoryNudgeActivity = () => invoke<NudgeActivity[]>("memory_nudge_activity");
+export const memoryNudgeFeedback = (id: string, action: "helpful" | "noisy" | "snooze" | "disable") =>
+  invoke<void>("memory_nudge_feedback", { id, action });
+
+export const saveAsset = (name: string, data: Uint8Array) => invoke<string>("save_asset", { name, data: Array.from(data) });
+export const readAssetDataUrl = (path: string) => invoke<string>("read_asset_data_url", { path });

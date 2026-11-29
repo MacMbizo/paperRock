@@ -15,6 +15,8 @@ import { Backlinks } from "./components/Backlinks";
 import { GraphView } from "./components/GraphView";
 import { MemoryPanel } from "./components/MemoryPanel";
 import { BatchOrganise } from "./components/BatchOrganise";
+import { AskNotes } from "./components/AskNotes";
+import { PromoteMemoryModal } from "./components/PromoteMemoryModal";
 import { ToastHost } from "./components/ToastHost";
 import { Icon } from "./components/icons";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -41,6 +43,7 @@ export default function App() {
     collection,
     batch,
     graph,
+    askOpen,
     split,
     data,
     body,
@@ -55,8 +58,13 @@ export default function App() {
     aiSettingsOpen,
     setAiSettingsOpen,
     memoryOpen,
+    memoryDigest,
     openMemory,
     setMemoryOpen,
+    openAsk,
+    setAskOpen,
+    openDailyNote,
+    openPromoteMemory,
     initWorkspace,
     refresh,
     refreshMemory,
@@ -111,6 +119,13 @@ export default function App() {
       } else if (key === "s" && current) {
         e.preventDefault();
         void saveNow();
+      } else if (key === "d" && workspace) {
+        e.preventDefault();
+        void openDailyNote();
+      } else if (e.shiftKey && key === "a" && workspace) {
+        e.preventDefault();
+        if (useStore.getState().askOpen) setAskOpen(false);
+        else void openAsk();
       } else if (e.key === "\\") {
         e.preventDefault();
         toggleSidebar();
@@ -125,7 +140,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [current, closeTab, saveNow, toggleSidebar, openMemory, setMemoryOpen, setAiSettingsOpen]);
+  }, [workspace, current, closeTab, saveNow, openDailyNote, openAsk, setAskOpen, toggleSidebar, openMemory, setMemoryOpen, setAiSettingsOpen]);
 
   const outline = useMemo(() => (current ? extractOutline(body) : []), [current, body]);
   const stats = useMemo(() => (current ? wordStats(body) : { words: 0, minutes: 0 }), [current, body]);
@@ -187,6 +202,8 @@ export default function App() {
                   Open folder
                 </button>
               </div>
+            ) : askOpen ? (
+              <AskNotes onClose={() => setAskOpen(false)} />
             ) : graph ? (
               <GraphView />
             ) : batch ? (
@@ -213,7 +230,14 @@ export default function App() {
                     {parent && <span aria-hidden="true">/</span>}
                     <span className="font-medium truncate" style={{ color: "var(--fg)" }}>{noteName}</span>
                     {saveState !== "idle" && (
-                      <span className="ml-2 text-[11px]" style={{ color: "var(--fg-dim)" }}>
+                      <span
+                        className="ml-2 px-2 py-0.5 rounded-full text-[11px]"
+                        style={
+                          saveState === "saved"
+                            ? { background: "var(--success-bg)", color: "var(--success)" }
+                            : { background: "var(--bg-hover)", color: "var(--fg-dim)" }
+                        }
+                      >
                         {saveState === "saving" ? "Saving…" : "Saved"}
                       </span>
                     )}
@@ -298,6 +322,18 @@ export default function App() {
                       History
                     </button>
                     <ExportMenu path={current} />
+                    {memoryDigest && (
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs hover:bg-[var(--bg-hover)]"
+                        style={{ background: "var(--bg-surface)", borderColor: "var(--border)", color: "var(--fg)" }}
+                        title="Save note to Agent memory"
+                        onClick={() => openPromoteMemory(current, body.slice(0, 800))}
+                      >
+                        <Icon name="memory" size={13} />
+                        Remember
+                      </button>
+                    )}
                     <button
                       type="button"
                       className={utilBtn}
@@ -350,6 +386,7 @@ export default function App() {
       <CommandPalette />
       <ToastHost />
       <DialogHost />
+      <PromoteMemoryModal />
       {aiSettingsOpen && <SettingsDialog onClose={() => setAiSettingsOpen(false)} />}
     </div>
   );

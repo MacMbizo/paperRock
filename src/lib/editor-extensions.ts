@@ -4,6 +4,7 @@ import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import { TableKit } from "@tiptap/extension-table";
 import { Markdown } from "tiptap-markdown";
+import { LocalImage } from "./localImage";
 import { WikiLink } from "./wikilink";
 
 /**
@@ -34,6 +35,7 @@ export const baseExtensions = () => [
   TaskList,
   TaskItem.configure({ nested: true }),
   TightTaskLists,
+  LocalImage,
   WikiLink,
   TableKit.configure({ table: { resizable: false } }),
   Markdown.configure({ html: false, tightLists: true, bulletListMarker: "-", linkify: true }),

@@ -148,3 +148,9 @@ export function healthSections(h: MemoryHealth): { key: string; title: string; h
 
 /** Total number of things worth a look. */
 export const healthIssueCount = (h: MemoryHealth): number => h.overlaps.length + h.expired.length + h.stale.length + h.low_confidence.length + h.unused.length;
+
+/** Saved memories linked to a workspace note (`linked` includes `note:<path>`). */
+export function linkedMemoriesForNote(memories: Memory[], notePath: string): Memory[] {
+  const target = `note:${notePath.replace(/\\/g, "/").toLowerCase()}`;
+  return memories.filter((m) => m.linked.some((link) => link.replace(/\\/g, "/").toLowerCase() === target));
+}

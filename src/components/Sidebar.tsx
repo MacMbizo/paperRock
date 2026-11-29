@@ -243,6 +243,7 @@ export function Sidebar({ width }: { width: number }) {
     recentWorkspaces,
     tree,
     graph,
+    askOpen,
     memoryOpen,
     memoryTab,
     newNote,
@@ -252,6 +253,8 @@ export function Sidebar({ width }: { width: number }) {
     openWorkspacePath,
     setAiSettingsOpen,
     openGraph,
+    openAsk,
+    openDailyNote,
     importDocuments,
     openMemory,
     openPalette,
@@ -272,16 +275,24 @@ export function Sidebar({ width }: { width: number }) {
       className="shrink-0 flex flex-col border-r"
       style={{ width, background: "var(--bg-side)", borderColor: "var(--border)" }}
     >
-      <div ref={wsRef} className="relative px-2 pt-2.5 pb-1">
+      <div ref={wsRef} className="relative px-2.5 pt-3 pb-1.5">
         <button
           type="button"
           aria-expanded={wsOpen}
           aria-haspopup="menu"
-          className="w-full flex items-center gap-1.5 px-2 py-1 rounded text-left font-semibold hover:bg-[var(--bg-hover)]"
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-left font-semibold text-sm hover:bg-[var(--bg-hover)]"
+          style={{ background: "var(--bg-surface)", borderColor: "var(--border)" }}
           onClick={() => setWsOpen((o) => !o)}
           title={workspace ? `${workspace} (switch workspace)` : "Open a folder"}
         >
-          <span className="flex-1 truncate">{workspace ? basenameOf(workspace) : "paperRock"}</span>
+          <span
+            className="w-5 h-5 rounded-md shrink-0 inline-flex items-center justify-center text-[11px] font-bold text-on-accent"
+            style={{ background: "var(--accent)" }}
+            aria-hidden="true"
+          >
+            {(workspace ? basenameOf(workspace)[0] : "p")?.toLowerCase() ?? "p"}
+          </span>
+          <span className="flex-1 truncate">{workspace ? basenameOf(workspace) : "Open folder…"}</span>
           <span style={{ color: "var(--fg-dim)" }}>
             <Icon name="chevronDown" size={14} />
           </span>
@@ -378,32 +389,67 @@ export function Sidebar({ width }: { width: number }) {
         <IconButton icon="panelLeft" label="Hide sidebar (Ctrl+\)" onClick={toggleSidebar} />
       </div>
 
-      <div className="px-2 pb-2">
+      <div className="px-2.5 pb-2">
         <button
           type="button"
-          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded border text-xs hover:bg-[var(--bg-hover)]"
-          style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--fg-dim)" }}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs hover:bg-[var(--bg-hover)]"
+          style={{ borderColor: "var(--border)", background: "var(--bg-surface)", color: "var(--fg-dim)" }}
           onClick={() => openPalette("text")}
         >
           <Icon name="search" size={13} />
           <span className="flex-1 text-left">Search or command…</span>
-          <kbd className="text-[10px] font-sans opacity-75">Ctrl+K</kbd>
+          <kbd className="text-[10px] px-1.5 py-0.5 rounded font-sans" style={{ background: "var(--bg-hover)" }}>Ctrl+K</kbd>
         </button>
       </div>
 
-      <div className="px-1.5 pb-2 mb-1.5 border-b text-sm" style={{ borderColor: "var(--border)" }}>
+      <div className="px-2 pb-2 mb-2 border-b text-sm space-y-0.5" style={{ borderColor: "var(--border)" }}>
+        <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--fg-dim)" }}>
+          Workspace
+        </div>
+        <button
+          type="button"
+          className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-[var(--bg-hover)]"
+          title={workspace ? "Open or create today's daily note (Ctrl+D)" : "Open a folder to use daily notes"}
+          onClick={() => {
+            if (workspace) void openDailyNote();
+            else void chooseWorkspace();
+          }}
+        >
+          <span style={{ color: "var(--fg-dim)" }}><Icon name="calendar" size={14} /></span>
+          <span className="flex-1 truncate">Today&apos;s note</span>
+          <span className="text-[10px]" style={{ color: "var(--fg-dim)" }}>Ctrl+D</span>
+        </button>
+        <button
+          type="button"
+          className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-[var(--bg-hover)]"
+          style={{
+            background: askOpen ? "var(--accent-soft)" : undefined,
+            color: askOpen ? "var(--accent)" : undefined,
+            fontWeight: askOpen ? 600 : 400,
+          }}
+          title={workspace ? "Ask questions grounded in your notes (Ctrl+Shift+A)" : "Open a folder to ask your notes"}
+          onClick={() => {
+            if (workspace) void openAsk();
+            else void chooseWorkspace();
+          }}
+        >
+          <span style={{ color: askOpen ? "var(--accent)" : "var(--fg-dim)" }}><Icon name="messageSquare" size={14} /></span>
+          <span className="flex-1 truncate">Ask notes</span>
+          <span className="text-[10px]" style={{ color: askOpen ? "var(--accent)" : "var(--fg-dim)" }}>Ctrl+⇧A</span>
+        </button>
         {memoryDigest && (
           <>
             <button
               type="button"
-              className="w-full flex items-center gap-2 px-2 py-1 rounded text-left hover:bg-[var(--bg-hover)]"
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-[var(--bg-hover)]"
               style={{
-                background: memoryOpen && memoryTab !== "growth" ? "var(--bg-hover)" : undefined,
+                background: memoryOpen && memoryTab !== "growth" ? "var(--accent-soft)" : undefined,
+                color: memoryOpen && memoryTab !== "growth" ? "var(--accent)" : undefined,
                 fontWeight: memoryOpen && memoryTab !== "growth" ? 600 : 400,
               }}
               onClick={() => void openMemory()}
             >
-              <span style={{ color: "var(--fg-dim)" }}><Icon name="memory" size={14} /></span>
+              <span style={{ color: memoryOpen && memoryTab !== "growth" ? "var(--accent)" : "var(--fg-dim)" }}><Icon name="memory" size={14} /></span>
               <span className="flex-1 truncate">Agent memory</span>
               {attention > 0 && (
                 <span className="min-w-4 text-[10px] leading-4 text-center px-1.5 rounded-full text-on-accent" style={{ background: "var(--accent)" }}>
@@ -413,14 +459,15 @@ export function Sidebar({ width }: { width: number }) {
             </button>
             <button
               type="button"
-              className="w-full flex items-center gap-2 px-2 py-1 rounded text-left hover:bg-[var(--bg-hover)]"
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-[var(--bg-hover)]"
               style={{
-                background: memoryOpen && memoryTab === "growth" ? "var(--bg-hover)" : undefined,
+                background: memoryOpen && memoryTab === "growth" ? "var(--accent-soft)" : undefined,
+                color: memoryOpen && memoryTab === "growth" ? "var(--accent)" : undefined,
                 fontWeight: memoryOpen && memoryTab === "growth" ? 600 : 400,
               }}
               onClick={() => void openMemory("growth")}
             >
-              <span style={{ color: "var(--fg-dim)" }}><Icon name="sparkles" size={14} /></span>
+              <span style={{ color: memoryOpen && memoryTab === "growth" ? "var(--accent)" : "var(--fg-dim)" }}><Icon name="sparkles" size={14} /></span>
               <span className="flex-1 truncate">Growth &amp; nudges</span>
               {growthAttention > 0 && (
                 <span className="min-w-4 text-[10px] leading-4 text-center px-1.5 rounded-full" style={{ background: "var(--warn)", color: "var(--on-warn)" }}>
@@ -432,14 +479,15 @@ export function Sidebar({ width }: { width: number }) {
         )}
         <button
           type="button"
-          className="w-full flex items-center gap-2 px-2 py-1 rounded text-left hover:bg-[var(--bg-hover)]"
+          className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-[var(--bg-hover)]"
           style={{
-            background: graph ? "var(--bg-hover)" : undefined,
+            background: graph ? "var(--accent-soft)" : undefined,
+            color: graph ? "var(--accent)" : undefined,
             fontWeight: graph ? 600 : 400,
           }}
           onClick={() => void openGraph()}
         >
-          <span style={{ color: "var(--fg-dim)" }}><Icon name="graph" size={14} /></span>
+          <span style={{ color: graph ? "var(--accent)" : "var(--fg-dim)" }}><Icon name="graph" size={14} /></span>
           <span className="flex-1 truncate">Link graph</span>
         </button>
       </div>
