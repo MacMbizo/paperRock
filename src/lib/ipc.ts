@@ -356,6 +356,13 @@ export interface LibraryItem {
   tags: string[];
   updated: string;
   origin: string;
+  source_repo: string;
+  source_commit: string;
+  category: string;
+  pinned: boolean;
+  synthesized: boolean;
+  created: string;
+  revision: number;
 }
 
 export const vaultLibraryList = () => invoke<LibraryItem[]>("vault_library_list");
@@ -368,6 +375,10 @@ export const vaultSkillSave = (item: {
   model?: string;
   tags?: string[];
   origin?: string;
+  source_repo?: string;
+  source_commit?: string;
+  category?: string;
+  pinned?: boolean;
 }) =>
   invoke<LibraryItem>("vault_skill_save", {
     kind: item.kind,
@@ -378,6 +389,93 @@ export const vaultSkillSave = (item: {
     model: item.model ?? "",
     tags: item.tags ?? [],
     origin: item.origin ?? "user",
+    sourceRepo: item.source_repo ?? "",
+    sourceCommit: item.source_commit ?? "",
+    category: item.category ?? "",
+    pinned: item.pinned ?? false,
   });
+export const vaultSkillRename = (kind: "skills" | "agents", oldName: string, newName: string) =>
+  invoke<LibraryItem>("vault_skill_rename", { kind, oldName, newName });
 export const vaultSkillDelete = (kind: "skills" | "agents", name: string) =>
   invoke<void>("vault_skill_delete", { kind, name });
+export const vaultSkillsBulkDelete = (targets: [string, string][]) =>
+  invoke<number>("vault_skills_bulk_delete", { targets });
+export const vaultSkillsBulkUpdate = (
+  targets: [string, string][],
+  category?: string | null,
+  pinned?: boolean | null,
+) =>
+  invoke<number>("vault_skills_bulk_update", {
+    targets,
+    category: category ?? null,
+    pinned: pinned ?? null,
+  });
+
+export interface SkillProposal {
+  name: string;
+  action: "new" | "update";
+  description: string;
+  tags: string[];
+  body: string;
+  source_slugs: string[];
+  source_names: string[];
+  rationale: string;
+  existing_body: string | null;
+}
+
+export interface SynthesizeResult {
+  proposals: SkillProposal[];
+  sent: number;
+  withheld: number;
+  local: boolean;
+}
+
+export interface ImportCandidate {
+  kind: "skills" | "agents";
+  name: string;
+  description: string;
+  tools: string[];
+  model: string;
+  tags: string[];
+  body: string;
+  rel_path: string;
+  safety_flags: string[];
+  already_in_vault: boolean;
+  changed_from_vault: boolean;
+}
+
+export interface ImportScanResult {
+  source: string;
+  is_git: boolean;
+  commit: string;
+  items: ImportCandidate[];
+}
+
+export interface ImportRequestItem {
+  kind: "skills" | "agents";
+  name: string;
+  description: string;
+  tools: string[];
+  model: string;
+  tags: string[];
+  body: string;
+  source_repo: string;
+  source_commit: string;
+}
+
+export interface ImportFailure {
+  name: string;
+  reason: string;
+}
+
+export interface ImportResult {
+  imported: LibraryItem[];
+  failed: ImportFailure[];
+}
+
+export const memoryUnlinkArtifact = (slug: string, target: string) =>
+  invoke<void>("memory_unlink_artifact", { slug, target });
+export const skillsSynthesize = () => invoke<SynthesizeResult>("skills_synthesize");
+export const skillsScanSource = (source: string) => invoke<ImportScanResult>("skills_scan_source", { source });
+export const skillsImportItems = (items: ImportRequestItem[]) => invoke<ImportResult>("skills_import_items", { items });
+export const skillsImportSelected = (keys: string[]) => invoke<ImportResult>("skills_import_selected", { keys });

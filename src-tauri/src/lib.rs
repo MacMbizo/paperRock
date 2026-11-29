@@ -19,9 +19,13 @@ pub mod nudge;
 mod semantic_memory;
 use ai::is_local_url;
 mod library;
+pub mod skills_engine;
 
 #[derive(Default)]
 struct Workspace(Mutex<Option<PathBuf>>);
+
+#[derive(Default)]
+struct LastImportScan(Mutex<Option<skills_engine::ImportScanResult>>);
 
 #[derive(Default)]
 struct WatcherInner {
@@ -1160,8 +1164,12 @@ fn vault_skill_save(
     model: String,
     tags: Vec<String>,
     origin: Option<String>,
+    source_repo: Option<String>,
+    source_commit: Option<String>,
+    category: Option<String>,
+    pinned: Option<bool>,
 ) -> Result<library::Item, String> {
-    library::save_vault_item(
+    library::save_vault_item_with_source(
         &vault_of(&app)?,
         &kind,
         &name,
@@ -1171,12 +1179,118 @@ fn vault_skill_save(
         &model,
         &tags,
         origin.as_deref().unwrap_or("user"),
+        source_repo.as_deref().unwrap_or(""),
+        source_commit.as_deref().unwrap_or(""),
+        category.as_deref().unwrap_or(""),
+        pinned.unwrap_or(false),
     )
+}
+
+#[tauri::command]
+fn vault_skill_rename(app: tauri::AppHandle, kind: String, old_name: String, new_name: String) -> Result<library::Item, String> {
+    library::rename_vault_item(&vault_of(&app)?, &kind, &old_name, &new_name)
+}
+
+#[tauri::command]
+async fn vault_skills_bulk_delete(app: tauri::AppHandle, targets: Vec<(String, String)>) -> Result<usize, String> {
+    let vault = vault_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || library::delete_vault_items_bulk(&vault, &targets))
+        .await
+        .map_err(|e| format!("bulk delete failed: {e}"))?
+}
+
+#[tauri::command]
+async fn vault_skills_bulk_update(
+    app: tauri::AppHandle,
+    targets: Vec<(String, String)>,
+    category: Option<String>,
+    pinned: Option<bool>,
+) -> Result<usize, String> {
+    let vault = vault_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || library::update_vault_items_bulk(&vault, &targets, category.as_deref(), pinned))
+        .await
+        .map_err(|e| format!("bulk update failed: {e}"))?
 }
 
 #[tauri::command]
 fn vault_skill_delete(app: tauri::AppHandle, kind: String, name: String) -> Result<(), String> {
     library::delete_vault_item(&vault_of(&app)?, &kind, &name)
+}
+
+#[tauri::command]
+fn memory_unlink_artifact(app: tauri::AppHandle, slug: String, target: String) -> Result<(), String> {
+    memory::unlink_artifact(&vault_of(&app)?, &slug, &target)
+}
+
+#[tauri::command]
+async fn skills_synthesize(app: tauri::AppHandle) -> Result<skills_engine::SynthesizeResult, String> {
+    let vault = vault_of(&app)?;
+    let (settings, local) = analysis_settings(&app);
+    let key = api_key(&settings);
+    skills_engine::synthesize(&vault, &settings, key, local).await
+}
+
+#[tauri::command]
+async fn skills_scan_source(
+    app: tauri::AppHandle,
+    last_scan: State<'_, LastImportScan>,
+    source: String,
+) -> Result<skills_engine::ImportScanResult, String> {
+    let vault = vault_of(&app)?;
+    let res = tauri::async_runtime::spawn_blocking(move || skills_engine::scan_source(&vault, &source))
+        .await
+        .map_err(|e| format!("scan failed: {e}"))??;
+    *last_scan.0.lock().unwrap() = Some(res.clone());
+    Ok(res)
+}
+
+#[tauri::command]
+async fn skills_import_items(
+    app: tauri::AppHandle,
+    items: Vec<skills_engine::ImportRequestItem>,
+) -> Result<skills_engine::ImportResult, String> {
+    let vault = vault_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || skills_engine::import_items(&vault, items))
+        .await
+        .map_err(|e| format!("import failed: {e}"))?
+}
+
+#[tauri::command]
+async fn skills_import_selected(
+    app: tauri::AppHandle,
+    last_scan: State<'_, LastImportScan>,
+    keys: Vec<String>,
+) -> Result<skills_engine::ImportResult, String> {
+    let vault = vault_of(&app)?;
+    let scan = last_scan
+        .0
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "Scan a repository or folder first.".to_string())?;
+    let wanted: std::collections::HashSet<String> = keys.into_iter().collect();
+    if wanted.is_empty() {
+        return Err("Select at least one skill or agent to import.".into());
+    }
+    let items: Vec<skills_engine::ImportRequestItem> = scan
+        .items
+        .into_iter()
+        .filter(|c| wanted.contains(&format!("{}:{}", c.kind, c.name)))
+        .map(|c| skills_engine::ImportRequestItem {
+            kind: c.kind,
+            name: c.name,
+            description: c.description,
+            tools: c.tools,
+            model: c.model,
+            tags: c.tags,
+            body: c.body,
+            source_repo: scan.source.clone(),
+            source_commit: scan.commit.clone(),
+        })
+        .collect();
+    tauri::async_runtime::spawn_blocking(move || skills_engine::import_items(&vault, items))
+        .await
+        .map_err(|e| format!("import failed: {e}"))?
 }
 
 // ---- projects and creating memories ------------------------------------------------
@@ -1252,6 +1366,7 @@ fn memory_create(app: tauri::AppHandle, memory: NewMemory) -> Result<String, Str
         origin: "app".into(),
         force: true,
         trigger: Some(m.trigger),
+        linked: vec![],
     };
     match memory::remember(&vault_of(&app)?, req)? {
         memory::Outcome::Saved { slug, .. } | memory::Outcome::Queued { slug } | memory::Outcome::Similar { slug } => Ok(slug),
@@ -1683,6 +1798,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Workspace::default())
         .manage(WorkspaceWatcher::default())
+        .manage(LastImportScan::default())
         .invoke_handler(tauri::generate_handler![
             open_workspace,
             get_recent_workspaces,
@@ -1732,7 +1848,15 @@ pub fn run() {
             memory_nudge_feedback,
             vault_library_list,
             vault_skill_save,
+            vault_skill_rename,
             vault_skill_delete,
+            vault_skills_bulk_delete,
+            vault_skills_bulk_update,
+            memory_unlink_artifact,
+            skills_synthesize,
+            skills_scan_source,
+            skills_import_items,
+            skills_import_selected,
             export_write,
             import_read,
             save_asset,

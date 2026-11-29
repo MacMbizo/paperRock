@@ -49,13 +49,15 @@ function ScopePicker({ value, onChange, projects }: { value: string; onChange: (
 }
 
 /** One memory or proposal: a readable summary row (with quick decisions for proposals) that expands into an editor. */
-function Card({ m, inbox, existing, open, projects, onToggle, onDone, onError }: {
+function Card({ m, inbox, existing, open, projects, libraryItems, onToggle, onOpenSkill, onDone, onError }: {
   m: ipc.Memory;
   inbox: boolean;
   existing?: ipc.Memory | null;
   open: boolean;
   projects: string[];
+  libraryItems: ipc.LibraryItem[];
   onToggle: () => void;
+  onOpenSkill: (name: string) => void;
   onDone: (toast?: Toast) => void;
   onError: (e: string) => void;
 }) {
@@ -85,6 +87,11 @@ function Card({ m, inbox, existing, open, projects, onToggle, onDone, onError }:
     );
   const reject = () => act(() => ipc.memoryReject(m.slug), { text: `Rejected "${title}".`, undo: () => ipc.memoryUnreject(m.slug) });
   const panelId = `mem-${inbox ? "i" : "s"}-${m.slug}`;
+  const skillLinks = m.linked.filter((l) => l.startsWith("skill:") || l.startsWith("agent:"));
+  const availableToLink = libraryItems.filter((item) => {
+    const k = `${item.kind === "skills" ? "skill" : "agent"}:${item.name}`;
+    return !m.linked.includes(k);
+  });
 
   return (
     <div className="ui-card mb-2.5" style={{ borderLeft: m.surface === "always" ? "3px solid var(--accent)" : undefined }}>
@@ -99,6 +106,31 @@ function Card({ m, inbox, existing, open, projects, onToggle, onDone, onError }:
                 via {formatOrigin(m.origin)}
               </span>
             )}
+            {skillLinks.map((lk) => {
+              const skillName = lk.slice(lk.indexOf(":") + 1);
+              return (
+                <span
+                  key={lk}
+                  role="link"
+                  tabIndex={0}
+                  className="text-[11px] px-1.5 py-0.5 rounded font-mono cursor-pointer hover:underline"
+                  style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenSkill(skillName);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenSkill(skillName);
+                    }
+                  }}
+                >
+                  {lk}
+                </span>
+              );
+            })}
           </span>
           <span className="block text-xs mt-0.5" style={dim}>
             {TYPE_LABELS[m.mtype] ?? m.mtype} · {shareLabel(m.share)}
@@ -194,6 +226,54 @@ function Card({ m, inbox, existing, open, projects, onToggle, onDone, onError }:
           <div className="text-xs mt-2" style={dim}>
             {m.source || "unknown source"}{m.origin ? ` via ${formatOrigin(m.origin)}` : ""} · created {m.created || "?"} · last confirmed {m.last_confirmed || "never"}
           </div>
+          {!inbox && (skillLinks.length > 0 || availableToLink.length > 0) && (
+            <div className="flex flex-wrap items-center gap-1.5 mt-2 text-xs">
+              <span style={dim}>Linked skills:</span>
+              {skillLinks.map((lk) => {
+                const skillName = lk.slice(lk.indexOf(":") + 1);
+                return (
+                  <span
+                    key={lk}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border"
+                    style={{ ...border, background: "var(--bg-side)" }}
+                  >
+                    <button type="button" className="font-mono hover:underline" style={{ color: "var(--accent)" }} onClick={() => onOpenSkill(skillName)}>
+                      {lk}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Unlink ${lk}`}
+                      className="opacity-60 hover:opacity-100"
+                      disabled={busy}
+                      onClick={() => act(() => ipc.memoryUnlinkArtifact(m.slug, lk), { text: `Unlinked ${lk}.` })}
+                    >
+                      ×
+                    </button>
+                  </span>
+                );
+              })}
+              {availableToLink.length > 0 && (
+                <select
+                  className="bg-transparent border rounded px-1.5 py-0.5 text-xs"
+                  style={border}
+                  aria-label="Link skill or agent"
+                  value=""
+                  disabled={busy}
+                  onChange={(e) => {
+                    const target = e.target.value;
+                    if (!target) return;
+                    void act(() => ipc.memoryLinkArtifact(m.slug, target, false), { text: `Linked ${target}.` });
+                  }}
+                >
+                  <option value="">+ Link skill or agent…</option>
+                  {availableToLink.map((item) => {
+                    const val = `${item.kind === "skills" ? "skill" : "agent"}:${item.name}`;
+                    return <option key={val} value={val}>{val} — {item.description}</option>;
+                  })}
+                </select>
+              )}
+            </div>
+          )}
           <div className="flex gap-2 mt-3">
             {inbox ? (
               <>
@@ -238,6 +318,8 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
 
   const [listing, setListing] = useState<ipc.MemoryListing | null>(null);
   const [digest, setDigest] = useState<ipc.MemoryDigest | null>(null);
+  const [libraryItems, setLibraryItems] = useState<ipc.LibraryItem[]>([]);
+  const [focusSkill, setFocusSkill] = useState<string | null>(null);
   const [openKeyState, setOpenKeyState] = useState<{ forFocus: string | null; key: string | null } | null>(null);
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
@@ -248,9 +330,14 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
 
   const load = useCallback(async () => {
     try {
-      const [l, d] = await Promise.all([ipc.memoryList(), ipc.memoryDigest()]);
+      const [l, d, lib] = await Promise.all([
+        ipc.memoryList(),
+        ipc.memoryDigest(),
+        ipc.vaultLibraryList().catch(() => [] as ipc.LibraryItem[]),
+      ]);
       setListing(l);
       setDigest(d);
+      setLibraryItems(lib);
     } catch (e) {
       setErr(friendlyError(e));
     }
@@ -259,11 +346,16 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     let live = true;
-    Promise.all([ipc.memoryList(), ipc.memoryDigest()])
-      .then(([l, d]) => {
+    Promise.all([
+      ipc.memoryList(),
+      ipc.memoryDigest(),
+      ipc.vaultLibraryList().catch(() => [] as ipc.LibraryItem[]),
+    ])
+      .then(([l, d, lib]) => {
         if (!live) return;
         setListing(l);
         setDigest(d);
+        setLibraryItems(lib);
       })
       .catch((e) => live && setErr(friendlyError(e)));
     return () => {
@@ -307,6 +399,7 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
       style={{ background: tab === id ? "var(--bg-hover)" : "transparent", fontWeight: tab === id ? 600 : 400 }}
       onClick={() => {
         setMemoryTab(id);
+        setFocusSkill(null);
         setOpenKeyState({ forFocus: null, key: null });
       }}
     >
@@ -317,13 +410,19 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
     const key = `${inbox ? "i" : "s"}:${m.slug}`;
     return (
       <Card
-        key={key + m.last_confirmed + m.body.length}
+        key={key + m.last_confirmed + m.body.length + m.linked.join(",")}
         m={m}
         inbox={inbox}
         existing={existing}
         projects={projects}
+        libraryItems={libraryItems}
         open={openKey === key}
         onToggle={() => setOpenKey(openKey === key ? null : key)}
+        onOpenSkill={(name) => {
+          setFocusSkill(name);
+          setMemoryTab("skills");
+          setOpenKeyState({ forFocus: null, key: null });
+        }}
         onDone={(t) => { setErr(""); setOpenKey(null); showToast(t); void load(); }}
         onError={(e) => { setErr(e); void load(); }}
       />
@@ -488,7 +587,20 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
             </>
           )}
 
-          {tab === "skills" && <SkillsView onToast={showToast} />}
+          {tab === "skills" && (
+            <SkillsView
+              savedMemories={listing.saved}
+              focusName={focusSkill}
+              onOpenMemory={(slug) => {
+                setFocusSkill(null);
+                setMemoryTab("all");
+                setQuery("");
+                setOpenKeyState({ forFocus: null, key: `s:${slug}` });
+              }}
+              onMemoriesChanged={() => void load()}
+              onToast={showToast}
+            />
+          )}
 
           {tab === "projects" && <ProjectsView saved={listing.saved} renderCard={(m) => card(m, false)} onChanged={() => void load()} />}
 

@@ -489,6 +489,8 @@ pub struct Req {
     pub force: bool,
     /// lessons: when this applies
     pub trigger: Option<String>,
+    /// optional linked skills/memories (e.g. `skill:mobile-ui`)
+    pub linked: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -555,7 +557,13 @@ pub fn remember(vault: &Path, req: Req) -> Result<Outcome, String> {
         Some(e) if e.status != "graduated" => (e.status.clone(), e.review_on.clone()),
         _ => (String::new(), String::new()),
     };
-    let linked = existing.as_ref().map(|e| e.linked.clone()).unwrap_or_default();
+    let mut linked = existing.as_ref().map(|e| e.linked.clone()).unwrap_or_default();
+    for raw_link in req.linked {
+        let t = raw_link.trim();
+        if !t.is_empty() && t.chars().count() <= 240 && !looks_secret(t) && !linked.iter().any(|x| x == t) && linked.len() < MAX_LINKED {
+            linked.push(t.to_string());
+        }
+    }
     let nudge = existing.as_ref().map(|e| e.nudge.clone()).unwrap_or_default();
     let cue = existing.as_ref().map(|e| e.cue.clone()).unwrap_or_default();
     let file_globs = existing.as_ref().map(|e| e.file_globs.clone()).unwrap_or_default();
@@ -760,10 +768,15 @@ pub fn recall(vault: &Path, local_client: bool, query: &str, project: Option<&st
     recall_with(vault, local_client, query, project, limit, None)
 }
 
+#[cfg(test)]
 pub fn recall_with(vault: &Path, local_client: bool, query: &str, project: Option<&str>, limit: usize, sem: Option<&Semantic>) -> String {
+    recall_with_items(vault, local_client, query, project, limit, sem).0
+}
+
+pub fn recall_with_items(vault: &Path, local_client: bool, query: &str, project: Option<&str>, limit: usize, sem: Option<&Semantic>) -> (String, Vec<Memory>) {
     let q = words(query);
     if q.is_empty() {
-        return "(give a few words to search for)".into();
+        return ("(give a few words to search for)".into(), vec![]);
     }
     let lexical = |m: &Memory| -> usize {
         let (n, d, b, g, tr) = (words(&m.name), words(&m.description), words(&m.body), words(&m.tags.join(" ")), words(&m.trigger));
@@ -784,11 +797,11 @@ pub fn recall_with(vault: &Path, local_client: bool, query: &str, project: Optio
         .collect();
     ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(b.1.last_confirmed.cmp(&a.1.last_confirmed)));
     if ranked.is_empty() {
-        return "(no matching memories)".into();
+        return ("(no matching memories)".into(), vec![]);
     }
     let shown: Vec<Memory> = ranked.into_iter().take(limit).map(|(_, m)| m).collect();
     record_recalls(vault, &shown);
-    shown
+    let rendered = shown
         .iter()
         .map(|m| {
             format!(
@@ -803,7 +816,8 @@ pub fn recall_with(vault: &Path, local_client: bool, query: &str, project: Optio
             )
         })
         .collect::<Vec<_>>()
-        .join("\n\n---\n\n")
+        .join("\n\n---\n\n");
+    (rendered, shown)
 }
 
 // ---- usage stats and health ------------------------------------------------------------------
@@ -1252,6 +1266,48 @@ pub fn link_artifact(vault: &Path, slug: &str, target: &str, mark_guardrailed: b
     }
     m.last_confirmed = today();
     publish(vault, m, &format!("memory: link {slug} -> {t}"))
+}
+
+/// Remove a previously recorded artifact link (`skill:<name>`, `agent:<name>`, etc.) from a memory.
+pub fn unlink_artifact(vault: &Path, slug: &str, target: &str) -> Result<(), String> {
+    let t = target.trim();
+    if t.is_empty() {
+        return Err("target link is required".into());
+    }
+    let mut m = scan(vault).into_iter().find(|m| m.slug == slug).ok_or_else(|| format!("no memory \"{slug}\""))?;
+    let before = m.linked.len();
+    m.linked.retain(|x| x != t);
+    if m.linked.len() == before {
+        return Ok(());
+    }
+    m.last_confirmed = today();
+    publish(vault, m, &format!("memory: unlink {slug} -> {t}"))
+}
+
+/// Rewrite matching `linked` entries across saved vault memories (used when renaming a skill/agent).
+pub(crate) fn rename_linked_target(vault: &Path, old_target: &str, new_target: &str) {
+    let old_t = old_target.trim();
+    let new_t = new_target.trim();
+    if old_t.is_empty() || new_t.is_empty() || old_t == new_t {
+        return;
+    }
+    let today_str = today();
+    for mut m in scan(vault) {
+        if !m.linked.iter().any(|x| x == old_t) {
+            continue;
+        }
+        let mut next = vec![];
+        for entry in m.linked {
+            let val = if entry == old_t { new_t.to_string() } else { entry };
+            if !next.contains(&val) {
+                next.push(val);
+            }
+        }
+        m.linked = next;
+        m.last_confirmed = today_str.clone();
+        let _ = write_atomic(&path_of(vault, &m), &render(&m));
+    }
+    rebuild_index(vault);
 }
 
 pub fn mark_reviewed(vault: &Path) -> Result<(), String> {
@@ -2400,6 +2456,24 @@ mod tests {
 
         let rec = recall(&v, false, "SQLite Postgres", Some("paperRock"), 5);
         assert!(rec.contains("SQLite over Postgres"));
+        let _ = fs::remove_dir_all(v.parent().unwrap());
+    }
+
+    #[test]
+    fn req_linked_merges_and_unlink_artifact_removes_links() {
+        let v = vault("unlink", "auto");
+        let mut r = req("Mobile nav decision", "decision");
+        r.explicit = true;
+        r.linked = vec!["skill:mobile-ui".into(), "sk-1234567890abcdefghijklmnop".into()];
+        remember(&v, r).unwrap();
+
+        let saved = scan(&v).into_iter().find(|m| m.slug == "mobile-nav-decision").unwrap();
+        assert_eq!(saved.linked, ["skill:mobile-ui"]);
+
+        link_artifact(&v, "mobile-nav-decision", "agent:ui-reviewer", false).unwrap();
+        unlink_artifact(&v, "mobile-nav-decision", "skill:mobile-ui").unwrap();
+        let after = scan(&v).into_iter().find(|m| m.slug == "mobile-nav-decision").unwrap();
+        assert_eq!(after.linked, ["agent:ui-reviewer"]);
         let _ = fs::remove_dir_all(v.parent().unwrap());
     }
 }

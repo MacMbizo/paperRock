@@ -60,6 +60,7 @@ fn memory_tool_defs() -> Vec<Value> {
                 "scope": {"type": "string", "description": "global (default), project:<name> or domain:<area>"},
                 "trigger": {"type": "string", "description": "For lessons: when this applies, e.g. \"when editing TypeScript\""},
                 "tags": {"type": "array", "items": {"type": "string"}},
+                "linked": {"type": "array", "items": {"type": "string"}, "description": "Optional related skills or memories, e.g. [\"skill:mobile-ui\"]"},
                 "surface": {"type": "string", "enum": ["always", "digest", "silent"], "description": "always = a watch-out the user wants flagged whenever it changes"},
                 "share": {"type": "string", "enum": ["any", "local-only", "never"]},
                 "explicit": {"type": "boolean", "description": "true only if the user asked you to remember this"},
@@ -80,7 +81,11 @@ fn tool_defs(ctx: &Ctx) -> Value {
     }
     if ctx.vault.is_some() || ctx.has_workspace {
         tools.push(json!({"name": "list_library", "description": "List the shared library of agents and skills (name and when to use). Check this when a task might match a reusable skill or agent, then call get_skill or get_agent.",
-            "inputSchema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["agents", "skills"]}}}}));
+            "inputSchema": {"type": "object", "properties": {
+                "kind": {"type": "string", "enum": ["agents", "skills"]},
+                "query": {"type": "string", "description": "Optional keyword filter across name, description, tags"},
+                "category": {"type": "string", "description": "Optional category filter (e.g. UI & Design, Security & Compliance, AI & Agents)"}
+            }}}));
         tools.push(json!({"name": "get_skill", "description": "Get the full instructions of a skill from the library by name. Follow them for the current task.",
             "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "task": {"type": "string", "description": "Optional task to append"}}, "required": ["name"]}}));
         tools.push(json!({"name": "get_agent", "description": "Get an agent definition (role prompt, preferred tools and model) from the library by name.",
@@ -144,9 +149,64 @@ fn opt<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty())
 }
 
+fn render_briefing(vault: &Path, ctx: &Ctx, project: Option<&str>) -> String {
+    let mut out = memory::briefing(vault, ctx.local_client, project, 5200);
+    let mut items = library_items(ctx);
+    items.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then(b.synthesized.cmp(&a.synthesized))
+            .then(a.kind.cmp(&b.kind))
+            .then(a.name.cmp(&b.name))
+    });
+    if !items.is_empty() {
+        let mut block = String::from("\n## Available skills & agents\nCall `get_skill(\"<name>\")` or `get_agent(\"<name>\")` to load full instructions when relevant.\n");
+        let mut count = 0usize;
+        for item in &items {
+            if count >= 12 {
+                break;
+            }
+            let kind = if item.kind == "skills" { "skill" } else { "agent" };
+            let prefix = if item.pinned {
+                "★ "
+            } else if item.synthesized {
+                "✦ "
+            } else {
+                ""
+            };
+            let line = format!("- [{kind}] {prefix}{} — {}\n", item.name, memory::clip(&item.description, 140));
+            if out.len() + block.len() + line.len() > 6500 {
+                break;
+            }
+            block.push_str(&line);
+            count += 1;
+        }
+        if count > 0 {
+            out.push_str(&block);
+        }
+    }
+    out
+}
+
+fn format_recommendations(recs: &[library::SkillRecommendation]) -> String {
+    if recs.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("\n\n---\n\n## Recommended skills & agents\n");
+    for rec in recs {
+        let fn_name = if rec.item.kind == "skills" { "get_skill" } else { "get_agent" };
+        s.push_str(&format!(
+            "- **{}** ({}): {} — call `{fn_name}(\"{}\")`\n",
+            rec.item.name, rec.reason, rec.item.description, rec.item.name
+        ));
+    }
+    s
+}
+
 fn memory_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<String, String> {
+    let ws = if ctx.has_workspace { Some(ctx.root.as_path()) } else { None };
     match name {
-        "memory_briefing" => Ok(memory::briefing(vault, ctx.local_client, opt(args, "project"), 6000)),
+        "memory_briefing" => Ok(render_briefing(vault, ctx, opt(args, "project"))),
         "memory_recall" => {
             let (query, project) = (arg(args, "query")?, opt(args, "project"));
             // meaning-based ranking when the user's local Ollama is available; keyword recall otherwise
@@ -158,13 +218,30 @@ fn memory_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<Stri
             } else {
                 None
             };
-            Ok(memory::recall_with(vault, ctx.local_client, query, project, 6, sem.as_ref()))
+            let (mut out, matched) = memory::recall_with_items(vault, ctx.local_client, query, project, 6, sem.as_ref());
+            let recs = library::recommend_skills(vault, ws, &matched, query, 3);
+            if !recs.is_empty() {
+                out.push_str(&format_recommendations(&recs));
+            }
+            Ok(out)
         }
         "memory_remember" => {
-            let tags = args.get("tags").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            let tags: Vec<String> = args
+                .get("tags")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            let linked: Vec<String> = args
+                .get("linked")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            let mem_name = arg(args, "name")?.to_string();
+            let mem_desc = arg(args, "description")?.to_string();
+            let query_hint = format!("{mem_name} {mem_desc} {}", tags.join(" "));
             let req = memory::Req {
-                name: arg(args, "name")?.to_string(),
-                description: arg(args, "description")?.to_string(),
+                name: mem_name,
+                description: mem_desc,
                 body: arg(args, "body")?.to_string(),
                 mtype: arg(args, "type")?.to_string(),
                 scope: opt(args, "scope").map(String::from),
@@ -176,12 +253,19 @@ fn memory_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<Stri
                 origin: client_origin(ctx),
                 force: args.get("force").and_then(|v| v.as_bool()).unwrap_or(false),
                 trigger: opt(args, "trigger").map(String::from),
+                linked,
             };
-            match memory::remember(vault, req)? {
-                memory::Outcome::Saved { slug, updated } => Ok(format!("{} memory \"{slug}\"", if updated { "updated" } else { "saved" })),
-                memory::Outcome::Queued { slug } => Ok(format!("proposed memory \"{slug}\"; it is waiting in the user's inbox for approval and is not active yet")),
-                memory::Outcome::Similar { slug } => Err(format!("a similar memory already exists: \"{slug}\". Reuse its name to update it, or pass force=true to save a separate one")),
+            let mut msg = match memory::remember(vault, req)? {
+                memory::Outcome::Saved { slug, updated } => format!("{} memory \"{slug}\"", if updated { "updated" } else { "saved" }),
+                memory::Outcome::Queued { slug } => format!("proposed memory \"{slug}\"; it is waiting in the user's inbox for approval and is not active yet"),
+                memory::Outcome::Similar { slug } => return Err(format!("a similar memory already exists: \"{slug}\". Reuse its name to update it, or pass force=true to save a separate one")),
+            };
+            let recs = library::recommend_skills(vault, ws, &[], &query_hint, 2);
+            if let Some(first) = recs.first() {
+                let fn_name = if first.item.kind == "skills" { "get_skill" } else { "get_agent" };
+                msg.push_str(&format!("\nRelated skill: `{}` (call `{fn_name}`)", first.item.name));
             }
+            Ok(msg)
         }
         "memory_confirm" => memory::confirm(vault, arg(args, "name")?).map(|s| format!("confirmed \"{s}\"")),
         "memory_forget" => memory::forget(vault, arg(args, "name")?).map(|s| format!("forgot \"{s}\" (recoverable from the vault's _trash folder)")),
@@ -221,12 +305,42 @@ pub fn call_tool(ctx: &Ctx, name: &str, args: &Value) -> Value {
                     return Err("neither a memory vault nor a workspace is connected".into());
                 }
                 let kind = args.get("kind").and_then(|v| v.as_str());
-                let items = library_items(ctx);
-                let lines: Vec<String> = items
+                let query = opt(args, "query").map(|q| q.to_lowercase());
+                let category = opt(args, "category").map(|c| c.to_lowercase());
+                let mut items = library_items(ctx);
+                items.sort_by(|a, b| {
+                    b.pinned
+                        .cmp(&a.pinned)
+                        .then(b.synthesized.cmp(&a.synthesized))
+                        .then(a.kind.cmp(&b.kind))
+                        .then(a.name.cmp(&b.name))
+                });
+                let filtered: Vec<&library::Item> = items
                     .iter()
                     .filter(|i| kind.is_none_or(|k| k == i.kind))
+                    .filter(|i| {
+                        category.as_ref().is_none_or(|c| {
+                            i.category.to_lowercase().contains(c) || (c.contains("synth") && i.synthesized)
+                        })
+                    })
+                    .filter(|i| {
+                        query.as_ref().is_none_or(|q| {
+                            i.name.to_lowercase().contains(q)
+                                || i.description.to_lowercase().contains(q)
+                                || i.tags.iter().any(|t| t.to_lowercase().contains(q))
+                        })
+                    })
+                    .collect();
+                let total = filtered.len();
+                let limit = if query.is_some() || category.is_some() { total } else { 100 };
+                let mut lines: Vec<String> = filtered
+                    .into_iter()
+                    .take(limit)
                     .map(|i| format!("{} {} - {}", if i.kind == "skills" { "skill" } else { "agent" }, i.name, i.description))
                     .collect();
+                if total > limit {
+                    lines.push(format!("... ({} more not shown; pass `query` to filter)", total - limit));
+                }
                 return Ok(if lines.is_empty() { "(the library is empty)".into() } else { lines.join("\n") });
             }
             "get_skill" | "get_agent" => {
@@ -347,7 +461,7 @@ pub fn handle(ctx: &Ctx, msg: &Value) -> Option<Value> {
             }
             if let (Some(v), "memory-briefing") = (&ctx.vault, wanted) {
                 let project = msg.pointer("/params/arguments/project").and_then(|p| p.as_str()).filter(|p| !p.is_empty());
-                let text = memory::briefing(v, ctx.local_client, project, 6000);
+                let text = render_briefing(v, ctx, project);
                 return reply(json!({"description": "Memory briefing", "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}));
             }
             let items = library_items(ctx);
@@ -373,7 +487,7 @@ pub fn handle(ctx: &Ctx, msg: &Value) -> Option<Value> {
         "resources/read" => {
             let uri = msg.pointer("/params/uri").and_then(|v| v.as_str()).unwrap_or("");
             if let (Some(v), true) = (&ctx.vault, uri == MEMORY_URI) {
-                return reply(json!({"contents": [{"uri": uri, "mimeType": "text/markdown", "text": memory::briefing(v, ctx.local_client, None, 6000)}]}));
+                return reply(json!({"contents": [{"uri": uri, "mimeType": "text/markdown", "text": render_briefing(v, ctx, None)}]}));
             }
             match library_items(ctx).iter().find(|i| resource_uri(i) == uri) {
                 Some(i) => reply(json!({"contents": [{"uri": uri, "mimeType": "text/markdown", "text": library::instructions(i, None)}]})),
@@ -788,6 +902,7 @@ mod tests {
         let c = with_library("libtools");
         assert_eq!(tool_text_of(&c, "list_library", json!({})), "agent reviewer - Reviews code\nskill pdf - Work with PDF files");
         assert_eq!(tool_text_of(&c, "list_library", json!({"kind":"skills"})), "skill pdf - Work with PDF files");
+        assert_eq!(tool_text_of(&c, "list_library", json!({"query":"pdf"})), "skill pdf - Work with PDF files");
         let s = tool_text_of(&c, "get_skill", json!({"name":"pdf","task":"merge a.pdf and b.pdf"}));
         assert!(s.contains("# Steps") && s.ends_with("Task: merge a.pdf and b.pdf"));
         assert!(tool_text_of(&c, "get_agent", json!({"name":"reviewer"})).contains("Preferred tools: Read"));
@@ -919,6 +1034,57 @@ mod tests {
 
         assert_eq!(tool_text_of(&c, "list_library", json!({})), "skill pwa-offline - Offline-first caching strategy");
         assert!(tool_text_of(&c, "get_skill", json!({"name":"pwa-offline"})).contains("stale-while-revalidate"));
+        let briefing_text = tool_text_of(&c, "memory_briefing", json!({}));
+        assert!(briefing_text.contains("## Available skills & agents") && briefing_text.contains("[skill] pwa-offline"));
+
+        // Pinned skill appears before unpinned skills in briefing, and category filter narrows list_library
+        library::save_vault_item_with_source(
+            &vault,
+            "skills",
+            "zzz-pinned",
+            "Always first security check",
+            "Verify auth.",
+            &[],
+            "",
+            &["security".into()],
+            "user",
+            "",
+            "",
+            "Security & Compliance",
+            true,
+        )
+        .unwrap();
+        // Synthesized unpinned skill ranks between pinned skills and regular external skills in briefing,
+        // and `list_library(category="synthesized")` filters to it.
+        library::save_vault_item_with_source(
+            &vault,
+            "skills",
+            "zzz-synth-craft",
+            "Grown from captured lessons",
+            "Check memory conventions first.",
+            &[],
+            "",
+            &[],
+            "synthesized",
+            "",
+            "",
+            "General",
+            false,
+        )
+        .unwrap();
+        let brief_with_pin = tool_text_of(&c, "memory_briefing", json!({}));
+        let pos_pin = brief_with_pin.find("★ zzz-pinned").expect("pinned skill shown with star");
+        let pos_synth = brief_with_pin.find("✦ zzz-synth-craft").expect("synthesized skill shown with sparkle");
+        let pos_other = brief_with_pin.find("pwa-offline").expect("unpinned skill shown");
+        assert!(pos_pin < pos_synth && pos_synth < pos_other, "priority order: pinned -> synthesized -> regular");
+        assert_eq!(
+            tool_text_of(&c, "list_library", json!({"category": "security"})),
+            "skill zzz-pinned - Always first security check"
+        );
+        assert_eq!(
+            tool_text_of(&c, "list_library", json!({"category": "synthesized"})),
+            "skill zzz-synth-craft - Grown from captured lessons"
+        );
 
         let prompts = rpc(&c, json!({"jsonrpc":"2.0","id":2,"method":"prompts/list"}));
         let prompt_names: Vec<&str> = prompts["result"]["prompts"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
@@ -928,14 +1094,25 @@ mod tests {
         let uris: Vec<&str> = res["result"]["resources"].as_array().unwrap().iter().map(|r| r["uri"].as_str().unwrap()).collect();
         assert!(uris.contains(&"paperrock://skills/pwa-offline") && uris.contains(&"paperrock://memory/briefing"));
 
-        // clientInfo.name is automatically stamped as origin
+        // clientInfo.name is automatically stamped as origin, and linked skills surface in recall
         call(
             &c,
             "memory_remember",
-            json!({"name": "Prefer tokens", "type": "decision", "description": "Use CSS tokens", "body": "Consistency across themes.", "explicit": true}),
+            json!({
+                "name": "Prefer tokens",
+                "type": "decision",
+                "description": "Use CSS tokens",
+                "body": "Consistency across themes.",
+                "linked": ["skill:pwa-offline"],
+                "explicit": true
+            }),
         );
         let saved = memory::scan(&vault).into_iter().find(|m| m.slug == "prefer-tokens").unwrap();
         assert_eq!(saved.origin, "antigravity");
+        assert_eq!(saved.linked, ["skill:pwa-offline"]);
+
+        let recall_text = tool_text_of(&c, "memory_recall", json!({"query": "CSS tokens"}));
+        assert!(recall_text.contains("## Recommended skills & agents") && recall_text.contains("pwa-offline"));
 
         let lp = rpc(&c, json!({"jsonrpc":"2.0","id":9,"method":"prompts/get","params":{"name":"save-lessons"}}));
         assert!(lp["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("trigger"));
