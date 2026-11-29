@@ -17,19 +17,30 @@ export interface SearchHit {
   snippet: string;
 }
 
+export interface RenameResult {
+  from: string;
+  to: string;
+  updated_links: number;
+}
+export interface WorkspaceChanged {
+  tree_changed: boolean;
+  modified: string[];
+}
+
 export const pickFolder = async (): Promise<string | null> => {
   const r = await open({ directory: true, multiple: false });
   return typeof r === "string" ? r : null;
 };
 
 export const openWorkspace = (path: string) => invoke<TreeNode[]>("open_workspace", { path });
+export const getRecentWorkspaces = () => invoke<string[]>("get_recent_workspaces");
 export const listTree = () => invoke<TreeNode[]>("list_tree");
 export const readNote = (path: string) => invoke<string>("read_note", { path });
 export const writeNote = (path: string, content: string) => invoke<void>("write_note", { path, content });
 export const createNote = (path: string) => invoke<void>("create_note", { path });
 export const createFolder = (path: string) => invoke<void>("create_folder", { path });
 export const deleteEntry = (path: string) => invoke<void>("delete_entry", { path });
-export const renameEntry = (from: string, to: string) => invoke<void>("rename_entry", { from, to });
+export const renameEntry = (from: string, to: string) => invoke<RenameResult>("rename_entry", { from, to });
 export const searchNotes = (query: string) => invoke<SearchHit[]>("search", { query });
 export const readFolderNotes = (dir: string) => invoke<NoteFile[]>("read_folder_notes", { dir });
 

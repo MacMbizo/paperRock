@@ -31,8 +31,20 @@ export function HistoryPanel({ path, onClose }: { path: string; onClose: () => v
   }, [path]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    let live = true;
+    ipc
+      .gitStatus()
+      .then(async (st) => {
+        if (!live) return;
+        setStatus(st);
+        const log = st.is_repo ? await ipc.gitLog(path) : [];
+        if (live) setCommits(log);
+      })
+      .catch((e) => live && setMsg(friendlyError(e)));
+    return () => {
+      live = false;
+    };
+  }, [path]);
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);

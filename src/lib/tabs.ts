@@ -18,6 +18,23 @@ export function closeTab(tabs: string[], path: string, active: string | null): {
 /** Drop every tab for a deleted note or folder. */
 export const dropUnder = (tabs: string[], root: string): string[] => tabs.filter((t) => !isUnder(t, root));
 
+/** Remap a path when a note or folder (`from`) is renamed/moved to `to`. */
+export const renameUnder = (path: string, from: string, to: string): string => {
+  if (path === from) return to;
+  if (path.startsWith(from + "/")) return to + path.slice(from.length);
+  return path;
+};
+
+/** Remap all tabs affected by a rename/move and preserve uniqueness and order. */
+export const remapTabs = (tabs: string[], from: string, to: string): string[] => {
+  const out: string[] = [];
+  for (const t of tabs) {
+    const next = renameUnder(t, from, to);
+    if (!out.includes(next)) out.push(next);
+  }
+  return out;
+};
+
 export interface SavedTabs {
   tabs: string[];
   active: string | null;

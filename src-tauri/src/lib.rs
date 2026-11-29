@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::{Emitter, Manager, State};
 
 mod ai;
@@ -19,6 +22,135 @@ mod library;
 
 #[derive(Default)]
 struct Workspace(Mutex<Option<PathBuf>>);
+
+#[derive(Default)]
+struct WatcherInner {
+    stop: Option<Arc<AtomicBool>>,
+    self_writes: Arc<Mutex<HashMap<String, Instant>>>,
+}
+
+#[derive(Default)]
+struct WorkspaceWatcher(Mutex<WatcherInner>);
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+struct WorkspaceChanged {
+    tree_changed: bool,
+    modified: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct RenameResult {
+    from: String,
+    to: String,
+    updated_links: usize,
+}
+
+impl WorkspaceWatcher {
+    fn mark_self_write(&self, rel: &str) {
+        let inner = self.0.lock().unwrap();
+        mark_self_write_in(&inner.self_writes, rel);
+    }
+
+    fn restart(&self, root: PathBuf, app: tauri::AppHandle) {
+        let (stop, self_writes) = {
+            let mut inner = self.0.lock().unwrap();
+            if let Some(prev) = inner.stop.take() {
+                prev.store(true, Ordering::Relaxed);
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            inner.stop = Some(Arc::clone(&stop));
+            (stop, Arc::clone(&inner.self_writes))
+        };
+        std::thread::spawn(move || {
+            let mut prev = snapshot_workspace(&root);
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(1500));
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let next = snapshot_workspace(&root);
+                let mut sw = self_writes.lock().unwrap();
+                sw.retain(|_, t| t.elapsed() < Duration::from_millis(2500));
+                if let Some(ev) = diff_snapshots(&prev, &next, &sw) {
+                    let _ = app.emit("workspace-changed", ev);
+                }
+                prev = next;
+            }
+        });
+    }
+}
+
+fn mark_self_write_in(map: &Arc<Mutex<HashMap<String, Instant>>>, rel: &str) {
+    let mut sw = map.lock().unwrap();
+    sw.retain(|_, t| t.elapsed() < Duration::from_millis(2500));
+    sw.insert(rel.replace('\\', "/"), Instant::now());
+}
+
+fn collect_watched_files(root: &Path, dir: &Path, out: &mut HashMap<String, (u64, u128)>) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name == "node_modules" {
+            continue;
+        }
+        if p.is_dir() {
+            collect_watched_files(root, &p, out);
+        } else if name == "_schema.yaml" || p.extension().and_then(|x| x.to_str()) == Some("md") {
+            let meta = fs::metadata(&p).ok();
+            let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let mtime = meta
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            out.insert(rel_string(root, &p), (len, mtime));
+        }
+    }
+}
+
+fn snapshot_workspace(root: &Path) -> HashMap<String, (u64, u128)> {
+    let mut out = HashMap::new();
+    if root.is_dir() {
+        collect_watched_files(root, root, &mut out);
+    }
+    out
+}
+
+fn diff_snapshots(
+    prev: &HashMap<String, (u64, u128)>,
+    next: &HashMap<String, (u64, u128)>,
+    ignored: &HashMap<String, Instant>,
+) -> Option<WorkspaceChanged> {
+    let mut tree_changed = false;
+    let mut modified = vec![];
+    for k in prev.keys() {
+        if !next.contains_key(k) && !ignored.contains_key(k) {
+            tree_changed = true;
+            break;
+        }
+    }
+    if !tree_changed {
+        for k in next.keys() {
+            if !prev.contains_key(k) && !ignored.contains_key(k) {
+                tree_changed = true;
+                break;
+            }
+        }
+    }
+    for (k, v) in next {
+        if let Some(old_v) = prev.get(k) {
+            if old_v != v && !ignored.contains_key(k) {
+                modified.push(k.clone());
+            }
+        }
+    }
+    modified.sort();
+    if tree_changed || !modified.is_empty() {
+        Some(WorkspaceChanged { tree_changed, modified })
+    } else {
+        None
+    }
+}
 
 #[derive(Serialize)]
 struct TreeNode {
@@ -168,15 +300,61 @@ fn link_index(ws: State<Workspace>) -> Result<Vec<LinkEntry>, String> {
     Ok(out)
 }
 
+fn norm_ws_path(p: &str) -> String {
+    let s = p.replace('\\', "/");
+    let trimmed = s.trim_end_matches('/');
+    if trimmed.is_empty() && !s.is_empty() { "/".into() } else { trimmed.to_lowercase() }
+}
+
+fn push_recent(list: Vec<String>, path: &str, cap: usize) -> Vec<String> {
+    let key = norm_ws_path(path);
+    let mut out = Vec::with_capacity(cap.min(list.len() + 1));
+    out.push(path.to_string());
+    for item in list {
+        if norm_ws_path(&item) != key {
+            out.push(item);
+            if out.len() >= cap {
+                break;
+            }
+        }
+    }
+    out.truncate(cap);
+    out
+}
+
 #[tauri::command]
-fn open_workspace(path: String, ws: State<Workspace>, app: tauri::AppHandle) -> Result<Vec<TreeNode>, String> {
+fn get_recent_workspaces(app: tauri::AppHandle) -> Vec<String> {
+    let v = memory_settings_value(&app);
+    let mut items: Vec<String> = v
+        .get("recent_workspaces")
+        .and_then(|x| x.as_array())
+        .map(|arr| arr.iter().filter_map(|i| i.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    if items.is_empty() {
+        if let Some(last) = v.get("last_workspace").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+            items.push(last.to_string());
+        }
+    }
+    items.into_iter().filter(|p| Path::new(p).is_dir()).collect()
+}
+
+#[tauri::command]
+fn open_workspace(path: String, ws: State<Workspace>, watcher: State<WorkspaceWatcher>, app: tauri::AppHandle) -> Result<Vec<TreeNode>, String> {
     let p = PathBuf::from(&path);
     if !p.is_dir() {
         return Err("not a directory".into());
     }
     let tree = build_tree(&p, &p);
-    *ws.0.lock().unwrap() = Some(p);
+    *ws.0.lock().unwrap() = Some(p.clone());
+    let existing_recent: Vec<String> = memory_settings_value(&app)
+        .get("recent_workspaces")
+        .and_then(|x| x.as_array())
+        .map(|arr| arr.iter().filter_map(|i| i.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    let recent = push_recent(existing_recent, &path, 8);
     let _ = put_memory_setting(&app, "last_workspace", serde_json::json!(&path));
+    let _ = put_memory_setting(&app, "recent_workspaces", serde_json::json!(recent));
+    watcher.restart(p, app);
     Ok(tree)
 }
 
@@ -194,9 +372,10 @@ fn read_note(path: String, ws: State<Workspace>) -> Result<String, String> {
 
 /// Atomic write: write to a temp file in the same directory, then rename.
 #[tauri::command]
-fn write_note(path: String, content: String, ws: State<Workspace>) -> Result<(), String> {
+fn write_note(path: String, content: String, ws: State<Workspace>, watcher: State<WorkspaceWatcher>) -> Result<(), String> {
     let r = root(&ws)?;
     let target = resolve(&r, &path)?;
+    watcher.mark_self_write(&path);
     let tmp = target.with_extension("md.tmp");
     fs::write(&tmp, content).map_err(|e| e.to_string())?;
     fs::rename(&tmp, &target).map_err(|e| e.to_string())
@@ -223,7 +402,7 @@ fn folder_notes(r: &Path, dir: &Path) -> Vec<NoteFile> {
 }
 
 #[tauri::command]
-fn create_note(path: String, ws: State<Workspace>) -> Result<(), String> {
+fn create_note(path: String, ws: State<Workspace>, watcher: State<WorkspaceWatcher>) -> Result<(), String> {
     let r = root(&ws)?;
     let target = resolve(&r, &path)?;
     if target.exists() {
@@ -232,34 +411,252 @@ fn create_note(path: String, ws: State<Workspace>) -> Result<(), String> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    watcher.mark_self_write(&path);
     fs::write(&target, "").map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn create_folder(path: String, ws: State<Workspace>) -> Result<(), String> {
+fn create_folder(path: String, ws: State<Workspace>, watcher: State<WorkspaceWatcher>) -> Result<(), String> {
     let r = root(&ws)?;
+    watcher.mark_self_write(&path);
     fs::create_dir_all(resolve(&r, &path)?).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn delete_entry(path: String, ws: State<Workspace>) -> Result<(), String> {
+fn delete_entry(path: String, ws: State<Workspace>, watcher: State<WorkspaceWatcher>) -> Result<(), String> {
     let r = root(&ws)?;
     let target = resolve(&r, &path)?;
     if target.is_dir() {
+        let mut files = vec![];
+        collect_md(&target, &mut files);
+        for f in files {
+            watcher.mark_self_write(&rel_string(&r, &f));
+        }
+        let schema = target.join("_schema.yaml");
+        if schema.is_file() {
+            watcher.mark_self_write(&rel_string(&r, &schema));
+        }
         fs::remove_dir_all(target).map_err(|e| e.to_string())
     } else {
+        watcher.mark_self_write(&path);
         fs::remove_file(target).map_err(|e| e.to_string())
     }
 }
 
+fn strip_md_ext(s: &str) -> &str {
+    if s.len() >= 3 && s[s.len() - 3..].eq_ignore_ascii_case(".md") {
+        &s[..s.len() - 3]
+    } else {
+        s
+    }
+}
+
+fn stem_of_rel(rel: &str) -> &str {
+    strip_md_ext(rel.rsplit('/').next().unwrap_or(rel))
+}
+
+fn dir_of_rel(rel: &str) -> &str {
+    rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
+}
+
+/// Same link resolution rules as `src/lib/links.ts` so bare links resolve deterministically.
+fn resolve_link_rel<'a>(target: &str, paths: &'a [String], from: Option<&str>) -> Option<&'a str> {
+    let t = strip_md_ext(target.split('#').next().unwrap_or("").trim()).to_lowercase();
+    if t.is_empty() {
+        return None;
+    }
+    let mut hits: Vec<&'a str> = paths
+        .iter()
+        .filter(|p| {
+            let no_ext = strip_md_ext(p).to_lowercase();
+            if t.contains('/') {
+                no_ext == t || no_ext.ends_with(&format!("/{t}"))
+            } else {
+                stem_of_rel(p).to_lowercase() == t
+            }
+        })
+        .map(String::as_str)
+        .collect();
+    if hits.len() <= 1 {
+        return hits.into_iter().next();
+    }
+    let here = from.map(dir_of_rel).unwrap_or("");
+    hits.sort_by(|a, b| {
+        let sa = if dir_of_rel(a) == here { 0u8 } else { 1u8 };
+        let sb = if dir_of_rel(b) == here { 0u8 } else { 1u8 };
+        sa.cmp(&sb)
+            .then_with(|| a.split('/').count().cmp(&b.split('/').count()))
+            .then_with(|| a.cmp(b))
+    });
+    hits.into_iter().next()
+}
+
+fn rewrite_line_wikilinks(
+    line: &str,
+    note_old_rel: &str,
+    moved: &[(String, String)],
+    old_paths: &[String],
+    new_paths: &[String],
+    changed: &mut bool,
+) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut in_code = false;
+    let mut i = 0;
+    let bytes = line.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            in_code = !in_code;
+            out.push('`');
+            i += 1;
+            continue;
+        }
+        if !in_code && line[i..].starts_with("[[") {
+            if let Some(rel_end) = line[i + 2..].find("]]") {
+                let inner = &line[i + 2..i + 2 + rel_end];
+                if !inner.contains('[') && !inner.contains('`') && !inner.trim().is_empty() {
+                    let (target_head, alias_part) = match inner.find('|') {
+                        Some(idx) => (&inner[..idx], &inner[idx..]),
+                        None => (inner, ""),
+                    };
+                    let (raw_target, head_part) = match target_head.find('#') {
+                        Some(idx) => (&target_head[..idx], &target_head[idx..]),
+                        None => (target_head, ""),
+                    };
+                    let trimmed = raw_target.trim();
+                    if let Some(resolved_old) = resolve_link_rel(trimmed, old_paths, Some(note_old_rel)) {
+                        if let Some((_, new_rel)) = moved.iter().find(|(old_r, _)| old_r == resolved_old) {
+                            let new_stem = stem_of_rel(new_rel);
+                            let stem_matches = new_paths
+                                .iter()
+                                .filter(|p| stem_of_rel(p).eq_ignore_ascii_case(new_stem))
+                                .count();
+                            let replacement = if trimmed.contains('/') || stem_matches > 1 {
+                                strip_md_ext(new_rel)
+                            } else {
+                                new_stem
+                            };
+                            let next_inner = format!("{replacement}{head_part}{alias_part}");
+                            if next_inner != inner {
+                                out.push_str("[[");
+                                out.push_str(&next_inner);
+                                out.push_str("]]");
+                                *changed = true;
+                                i += 2 + rel_end + 2;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn rewrite_wikilinks(
+    text: &str,
+    note_old_rel: &str,
+    moved: &[(String, String)],
+    old_paths: &[String],
+    new_paths: &[String],
+) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut in_fence = false;
+    let mut changed = false;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            out.push_str(line);
+            continue;
+        }
+        if in_fence {
+            out.push_str(line);
+            continue;
+        }
+        out.push_str(&rewrite_line_wikilinks(line, note_old_rel, moved, old_paths, new_paths, &mut changed));
+    }
+    changed.then_some(out)
+}
+
 #[tauri::command]
-fn rename_entry(from: String, to: String, ws: State<Workspace>) -> Result<(), String> {
+fn rename_entry(from: String, to: String, ws: State<Workspace>, watcher: State<WorkspaceWatcher>) -> Result<RenameResult, String> {
     let r = root(&ws)?;
-    let dest = resolve(&r, &to)?;
-    if dest.exists() {
+    let from_rel = from.replace('\\', "/").trim_end_matches('/').to_string();
+    let to_rel = to.replace('\\', "/").trim_end_matches('/').to_string();
+    let src = resolve(&r, &from_rel)?;
+    let dest = resolve(&r, &to_rel)?;
+    if !src.exists() {
+        return Err("source does not exist".into());
+    }
+    if src.is_dir() && (to_rel == from_rel || to_rel.starts_with(&format!("{from_rel}/"))) {
+        return Err("cannot move a folder into itself".into());
+    }
+    let case_only = from_rel != to_rel && from_rel.eq_ignore_ascii_case(&to_rel);
+    if !case_only && dest.exists() {
         return Err("destination exists".into());
     }
-    fs::rename(resolve(&r, &from)?, dest).map_err(|e| e.to_string())
+
+    let mut before_files = vec![];
+    collect_md(&r, &mut before_files);
+    let old_paths: Vec<String> = before_files.iter().map(|f| rel_string(&r, f)).collect();
+
+    let mut moved: Vec<(String, String)> = vec![];
+    if src.is_dir() {
+        for old_r in &old_paths {
+            if let Some(suffix) = old_r.strip_prefix(&format!("{from_rel}/")) {
+                moved.push((old_r.clone(), format!("{to_rel}/{suffix}")));
+            }
+        }
+        let schema_old = src.join("_schema.yaml");
+        if schema_old.is_file() {
+            watcher.mark_self_write(&format!("{from_rel}/_schema.yaml"));
+            watcher.mark_self_write(&format!("{to_rel}/_schema.yaml"));
+        }
+    } else if from_rel.to_lowercase().ends_with(".md") && to_rel.to_lowercase().ends_with(".md") {
+        moved.push((from_rel.clone(), to_rel.clone()));
+    } else {
+        watcher.mark_self_write(&from_rel);
+        watcher.mark_self_write(&to_rel);
+    }
+
+    for (o, n) in &moved {
+        watcher.mark_self_write(o);
+        watcher.mark_self_write(n);
+    }
+
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::rename(&src, &dest).map_err(|e| e.to_string())?;
+
+    let mut updated_links = 0usize;
+    if !moved.is_empty() {
+        let mut after_files = vec![];
+        collect_md(&r, &mut after_files);
+        let new_paths: Vec<String> = after_files.iter().map(|f| rel_string(&r, f)).collect();
+        for f in after_files {
+            let new_rel = rel_string(&r, &f);
+            let old_rel = moved
+                .iter()
+                .find(|(_, n)| *n == new_rel)
+                .map(|(o, _)| o.as_str())
+                .unwrap_or(new_rel.as_str());
+            let Ok(text) = fs::read_to_string(&f) else { continue };
+            if let Some(next_text) = rewrite_wikilinks(&text, old_rel, &moved, &old_paths, &new_paths) {
+                watcher.mark_self_write(&new_rel);
+                let tmp = f.with_extension("md.tmp");
+                fs::write(&tmp, next_text).map_err(|e| e.to_string())?;
+                fs::rename(&tmp, &f).map_err(|e| e.to_string())?;
+                updated_links += 1;
+            }
+        }
+    }
+
+    Ok(RenameResult { from: from_rel, to: to_rel, updated_links })
 }
 
 /// Simple case-insensitive scan (fine for a few hundred notes); SQLite FTS comes later.
@@ -1093,8 +1490,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Workspace::default())
+        .manage(WorkspaceWatcher::default())
         .invoke_handler(tauri::generate_handler![
             open_workspace,
+            get_recent_workspaces,
             list_tree,
             read_note,
             write_note,
@@ -1266,5 +1665,60 @@ mod tests {
         assert!(hits.iter().find(|h| h.path == "one.md").unwrap().snippet.contains("Hello World"));
         assert!(search_in(&d, "   ").is_empty());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn recent_workspaces_dedups_caps_and_orders_most_recent_first() {
+        let out = push_recent(
+            vec!["c:/notes/".into(), "C:\\Projects\\Alpha".into(), "C:/Beta".into()],
+            "C:\\projects\\alpha",
+            3,
+        );
+        assert_eq!(out, ["C:\\projects\\alpha", "c:/notes/", "C:/Beta"]);
+
+        let capped = push_recent(vec!["a".into(), "b".into(), "c".into()], "d", 3);
+        assert_eq!(capped, ["d", "a", "b"]);
+    }
+
+    #[test]
+    fn rename_entry_rewrites_wikilinks_preserving_alias_heading_and_code_blocks() {
+        let old_paths = vec!["Alpha.md".into(), "Other.md".into()];
+        let new_paths = vec!["Beta.md".into(), "Other.md".into()];
+        let moved = vec![("Alpha.md".into(), "Beta.md".into())];
+        let src = "See [[Alpha]] and [[Alpha#Heading|My Alias]]!\n`[[Alpha]]` stays code\n```\n[[Alpha]]\n```\n";
+        let got = rewrite_wikilinks(src, "Other.md", &moved, &old_paths, &new_paths).unwrap();
+        assert_eq!(
+            got,
+            "See [[Beta]] and [[Beta#Heading|My Alias]]!\n`[[Alpha]]` stays code\n```\n[[Alpha]]\n```\n"
+        );
+    }
+
+    #[test]
+    fn rename_folder_rewrites_nested_links() {
+        let old_paths = vec!["docs/Spec.md".into(), "docs/Plan.md".into(), "Index.md".into()];
+        let new_paths = vec!["archive/Spec.md".into(), "archive/Plan.md".into(), "Index.md".into()];
+        let moved = vec![
+            ("docs/Spec.md".into(), "archive/Spec.md".into()),
+            ("docs/Plan.md".into(), "archive/Plan.md".into()),
+        ];
+        let got = rewrite_wikilinks("Link [[docs/Spec#V1]] and [[Plan]]", "Index.md", &moved, &old_paths, &new_paths).unwrap();
+        assert_eq!(got, "Link [[archive/Spec#V1]] and [[Plan]]");
+
+        let same_note_no_change = rewrite_wikilinks("See [[Spec]]", "docs/Plan.md", &moved, &old_paths, &new_paths);
+        assert!(same_note_no_change.is_none());
+    }
+
+    #[test]
+    fn diff_snapshots_detects_external_edits_and_ignores_self_writes() {
+        let prev = HashMap::from([("a.md".into(), (10, 100)), ("b.md".into(), (20, 100))]);
+        let next = HashMap::from([("a.md".into(), (15, 200)), ("b.md".into(), (25, 200)), ("c.md".into(), (5, 200))]);
+        let ignored = HashMap::from([("b.md".into(), Instant::now()), ("c.md".into(), Instant::now())]);
+        let ev = diff_snapshots(&prev, &next, &ignored).unwrap();
+        assert!(!ev.tree_changed);
+        assert_eq!(ev.modified, vec!["a.md".to_string()]);
+
+        let ev2 = diff_snapshots(&prev, &next, &HashMap::new()).unwrap();
+        assert!(ev2.tree_changed);
+        assert_eq!(ev2.modified, vec!["a.md".to_string(), "b.md".to_string()]);
     }
 }

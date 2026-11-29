@@ -50,8 +50,27 @@ export function Collection({ dir }: { dir: string }) {
   }, [dir]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    let live = true;
+    Promise.all([ipc.readNote(`${dir}/_schema.yaml`), ipc.readFolderNotes(dir)])
+      .then(([rawSchema, files]) => {
+        if (!live) return;
+        const sch = parseSchema(rawSchema);
+        if (!sch) throw new Error("_schema.yaml is invalid (needs a `fields` list)");
+        setErr(null);
+        setSchema(sch);
+        setView(sch.view ?? "table");
+        setRows(
+          files.map((f) => {
+            const { data, body } = splitFrontmatter(f.content);
+            return { path: f.path, title: f.path.split("/").pop()!.replace(/\.md$/, ""), data, body };
+          }),
+        );
+      })
+      .catch((e) => live && setErr(friendlyError(e)));
+    return () => {
+      live = false;
+    };
+  }, [dir]);
 
   /** Write one field back to its file (other keys and the body are untouched) and update local state. */
   const setField = async (row: Row, key: string, value: unknown) => {

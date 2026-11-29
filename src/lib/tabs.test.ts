@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { addTab, closeTab, dropUnder, isUnder, loadSavedTabs, restoreTabs, saveTabs } from "./tabs";
+import { addTab, closeTab, dropUnder, isUnder, loadSavedTabs, remapTabs, renameUnder, restoreTabs, saveTabs } from "./tabs";
 
 afterEach(() => localStorage.clear());
 
@@ -56,5 +56,18 @@ describe("restoreTabs / storage", () => {
     expect(loadSavedTabs("C:/ws2")).toBeNull();
     localStorage.setItem("paperrock.tabs.C:/ws3", "{oops");
     expect(loadSavedTabs("C:/ws3")).toBeNull();
+  });
+});
+
+describe("renameUnder / remapTabs", () => {
+  it("updates exact and nested paths without touching sibling prefixes", () => {
+    expect(renameUnder("foo.md", "foo.md", "bar.md")).toBe("bar.md");
+    expect(renameUnder("docs/a.md", "docs", "archive")).toBe("archive/a.md");
+    expect(renameUnder("docs-extra/a.md", "docs", "archive")).toBe("docs-extra/a.md");
+    expect(remapTabs(["docs/a.md", "other.md", "docs/b.md"], "docs", "archive")).toEqual([
+      "archive/a.md",
+      "other.md",
+      "archive/b.md",
+    ]);
   });
 });

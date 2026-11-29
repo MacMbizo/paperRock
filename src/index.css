@@ -19,6 +19,9 @@
   --warn: #b45309;
   --on-warn: #ffffff;
   --danger-bg: rgba(201, 42, 47, 0.10);
+  --success: #20845d;
+  --success-bg: rgba(32, 132, 93, 0.10);
+  --warn-bg: rgba(180, 83, 9, 0.10);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -36,6 +39,9 @@
     --warn: #f0a050;
     --on-warn: #111111;
     --danger-bg: rgba(255, 107, 112, 0.14);
+    --success: #4cc790;
+    --success-bg: rgba(76, 199, 144, 0.14);
+    --warn-bg: rgba(240, 160, 80, 0.14);
   }
 }
 
@@ -46,6 +52,9 @@
   --warn: #f0a050;
   --on-warn: #111111;
   --danger-bg: rgba(255, 107, 112, 0.14);
+  --success: #4cc790;
+  --success-bg: rgba(76, 199, 144, 0.14);
+  --warn-bg: rgba(240, 160, 80, 0.14);
   --bg: #191919;
   --bg-side: #202020;
   --bg-hover: #2d2d2d;
@@ -67,9 +76,11 @@
 /* Tailwind 4 stops giving buttons a pointer cursor; clickable things should look clickable */
 button, [role="button"], [role="radio"], select, summary, label:has(input[type="checkbox"]), label:has(input[type="radio"]), input[type="checkbox"], input[type="radio"] { cursor: pointer; }
 button:disabled { cursor: not-allowed; }
+select option, select optgroup { background: var(--bg); color: var(--fg); }
 
 .text-on-accent { color: var(--on-accent); }
 .error-box { background: var(--danger-bg); color: var(--danger); }
+.success-box { background: var(--success-bg); color: var(--success); }
 /* rows whose actions only show on hover must also show them to keyboard users */
 .row-actions { opacity: 0; }
 .group:hover .row-actions, .group:focus-within .row-actions { opacity: 1; }

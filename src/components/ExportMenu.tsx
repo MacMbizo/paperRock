@@ -4,20 +4,20 @@ import { save } from "@tauri-apps/plugin-dialog";
 import * as ipc from "../lib/ipc";
 import { markdownToDocx, noteToHtmlDocument, printHtml } from "../lib/export";
 import { splitFrontmatter } from "../lib/frontmatter";
+import { useDismiss } from "../lib/useDismiss";
 import { useStore } from "../store";
-
-const dim = { color: "var(--fg-dim)" } as const;
+import { Icon } from "./icons";
 
 /** Export the open note as HTML, Word or Markdown, or print it (PDF via the print dialog). */
 export function ExportMenu({ path }: { path: string }) {
   const saveNow = useStore((s) => s.saveNow);
+  const pushToast = useStore((s) => s.pushToast);
   const [open, setOpen] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
+  const menuRef = useDismiss(open, () => setOpen(false));
   const title = path.split("/").pop()!.replace(/\.md$/, "");
 
   const run = async (kind: "html" | "docx" | "md" | "pdf") => {
     setOpen(false);
-    setMsg(null);
     try {
       await saveNow();
       const text = await ipc.readNote(path);
@@ -29,17 +29,31 @@ export function ExportMenu({ path }: { path: string }) {
       else if (kind === "md") bytes = new TextEncoder().encode(text);
       else bytes = await markdownToDocx(`# ${title}\n\n${splitFrontmatter(text).body}`);
       await ipc.exportWrite(target, bytes);
-      setMsg(`Saved ${target}`);
+      pushToast("success", `Saved ${target}`);
     } catch (e) {
-      setMsg(friendlyError(e));
+      pushToast("error", friendlyError(e));
     }
   };
 
   return (
-    <span className="relative ml-3">
-      <button className="underline" onClick={() => setOpen(!open)}>Export</button>
+    <div ref={menuRef} className="relative">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        className="inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-[var(--bg-hover)] text-xs"
+        style={{ color: "var(--fg-dim)" }}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <Icon name="download" size={13} />
+        Export
+      </button>
       {open && (
-        <div className="absolute z-40 mt-1 rounded border shadow-lg text-sm" style={{ background: "var(--bg)", borderColor: "var(--border)", minWidth: 170 }}>
+        <div
+          role="menu"
+          className="absolute right-0 z-40 mt-1 rounded-lg border shadow-lg text-sm py-1"
+          style={{ background: "var(--bg)", borderColor: "var(--border)", minWidth: 185 }}
+        >
           {(
             [
               ["html", "HTML page"],
@@ -48,13 +62,17 @@ export function ExportMenu({ path }: { path: string }) {
               ["pdf", "Print / save as PDF…"],
             ] as const
           ).map(([k, label]) => (
-            <button key={k} className="block w-full text-left px-3 py-1.5 hover:bg-[var(--bg-hover)]" onClick={() => run(k)}>
+            <button
+              key={k}
+              role="menuitem"
+              className="block w-full text-left px-3 py-1.5 hover:bg-[var(--bg-hover)]"
+              onClick={() => run(k)}
+            >
               {label}
             </button>
           ))}
         </div>
       )}
-      {msg && <span className="ml-2" style={dim}>{msg}</span>}
-    </span>
+    </div>
   );
 }

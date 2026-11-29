@@ -9,7 +9,7 @@ import { Icon } from "./icons";
 const LABEL: Record<keyof Pick, string> = { summary: "Summary", tags: "Tags", category: "Category" };
 
 /** Suggest summary/tags/category for the open note. Nothing changes until the user approves. */
-export function AiPanel() {
+export function AiPanel({ notePath, onClose }: { notePath: string; onClose?: () => void }) {
   const data = useStore((s) => s.data);
   const body = useStore((s) => s.body);
   const tree = useStore((s) => s.tree);
@@ -18,8 +18,8 @@ export function AiPanel() {
   const [settings, setSettings] = useState<ipc.AiSettings | null>(null);
   const [models, setModels] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [proposal, setProposal] = useState<ipc.Proposal | null>(null);
+  const [err, setErr] = useState<{ path: string; msg: string } | null>(null);
+  const [proposal, setProposal] = useState<{ path: string; data: ipc.Proposal } | null>(null);
   const [pick, setPick] = useState<Pick>(ALL);
 
   // Reload provider/model choices on mount and after the settings dialog closes.
@@ -47,61 +47,78 @@ export function AiPanel() {
     try {
       await ipc.saveAiSettings(next);
     } catch (e) {
-      setErr(friendlyError(e));
+      setErr({ path: notePath, msg: friendlyError(e) });
     }
   };
 
   const run = async () => {
+    const targetPath = notePath;
     setBusy(true);
     setErr(null);
     setProposal(null);
     try {
       const tags = Array.isArray(data.tags) ? data.tags.map(String) : [];
-      setProposal(await ipc.aiPropose(body, tags, categoryNames(tree)));
+      const result = await ipc.aiPropose(body, tags, categoryNames(tree));
+      setProposal({ path: targetPath, data: result });
       setPick(ALL);
     } catch (e) {
-      setErr(friendlyError(e));
+      setErr({ path: targetPath, msg: friendlyError(e) });
     } finally {
       setBusy(false);
     }
   };
 
-  const rows = proposal ? changes(data, proposal) : [];
+  const activeProposal = proposal?.path === notePath ? proposal.data : null;
+  const activeErr = err?.path === notePath ? err.msg : null;
+  const rows = activeProposal ? changes(data, activeProposal) : [];
 
   return (
-    <div className="mb-4 text-sm">
-      <button className="px-2 py-1 rounded border disabled:opacity-50 inline-flex items-center gap-1.5" style={{ borderColor: "var(--border)" }} disabled={busy} onClick={run}>
-        <Icon name="wand" size={14} />
-        {busy ? "Thinking…" : "Suggest summary & tags"}
-      </button>
-      {settings && (
-        <span className="ml-2" style={{ color: "var(--fg-dim)" }}>
-          {PROVIDER_LABEL[settings.provider]} ·{" "}
-          {models.length > 0 ? (
-            <select className="bg-transparent outline-none" value={activeModel(settings)} onChange={(e) => pickModel(e.target.value)} disabled={busy}>
-              {!models.includes(activeModel(settings)) && <option value={activeModel(settings)}>{activeModel(settings)}</option>}
-              {models.map((m) => (
-                <option key={m} value={m}>{m}</option>
-              ))}
-            </select>
-          ) : (
-            activeModel(settings)
-          )}
-        </span>
-      )}
-      {err && <div className="mt-2 p-2 rounded error-box">{err}</div>}
-      {proposal && (
-        <div className="mt-2 rounded border p-3" style={{ borderColor: "var(--border)", background: "var(--bg-side)" }}>
+    <div className="mb-5 rounded border p-3 text-sm" style={{ borderColor: "var(--border)", background: "var(--bg-side)" }}>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="px-2.5 py-1 rounded text-on-accent disabled:opacity-50 inline-flex items-center gap-1.5 text-xs"
+          style={{ background: "var(--accent)" }}
+          disabled={busy}
+          onClick={run}
+        >
+          <Icon name="wand" size={13} />
+          {busy ? "Thinking…" : "Suggest summary & tags"}
+        </button>
+        {settings && (
+          <span className="text-xs" style={{ color: "var(--fg-dim)" }}>
+            {PROVIDER_LABEL[settings.provider]} ·{" "}
+            {models.length > 0 ? (
+              <select className="bg-transparent outline-none" value={activeModel(settings)} onChange={(e) => pickModel(e.target.value)} disabled={busy}>
+                {!models.includes(activeModel(settings)) && <option value={activeModel(settings)}>{activeModel(settings)}</option>}
+                {models.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+            ) : (
+              activeModel(settings)
+            )}
+          </span>
+        )}
+        {onClose && (
+          <button type="button" className="ml-auto text-xs px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)]" style={{ color: "var(--fg-dim)" }} onClick={onClose}>
+            Close
+          </button>
+        )}
+      </div>
+      {activeErr && <div className="mt-2 p-2 rounded error-box text-xs">{activeErr}</div>}
+      {activeProposal && (
+        <div className="mt-2.5 pt-2.5 border-t" style={{ borderColor: "var(--border)" }}>
           {rows.length === 0 ? (
-            <div style={{ color: "var(--fg-dim)" }}>No changes suggested.</div>
+            <div className="text-xs" style={{ color: "var(--fg-dim)" }}>No changes suggested.</div>
           ) : (
             rows.map((r) => (
               <label key={r.key} className="flex gap-2 py-1 items-start">
                 <input type="checkbox" className="mt-1" checked={pick[r.key]} onChange={(e) => setPick({ ...pick, [r.key]: e.target.checked })} />
                 <span>
                   <span className="font-medium">{LABEL[r.key]}</span>
-                  {r.before && <span className="block line-through" style={{ color: "var(--fg-dim)" }}>{r.before}</span>}
-                  <span className="block" style={{ color: "#30a46c" }}>{r.after}</span>
+                  {r.before && <span className="block line-through text-xs" style={{ color: "var(--fg-dim)" }}>{r.before}</span>}
+                  <span className="block text-xs" style={{ color: "var(--success)" }}>{r.after}</span>
                 </span>
               </label>
             ))
@@ -109,17 +126,18 @@ export function AiPanel() {
           <div className="flex gap-2 mt-2">
             {rows.length > 0 && (
               <button
-                className="px-3 py-1 rounded text-on-accent"
+                type="button"
+                className="px-3 py-1 rounded text-on-accent text-xs"
                 style={{ background: "var(--accent)" }}
                 onClick={() => {
-                  setData(applyProposal(data, proposal, pick));
+                  setData(applyProposal(data, activeProposal, pick));
                   setProposal(null);
                 }}
               >
                 Apply selected
               </button>
             )}
-            <button className="px-2 py-1" onClick={() => setProposal(null)}>Dismiss</button>
+            <button type="button" className="px-2 py-1 text-xs" onClick={() => setProposal(null)}>Dismiss</button>
           </div>
         </div>
       )}

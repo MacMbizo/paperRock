@@ -1,15 +1,23 @@
 import { create } from "zustand";
 import * as ipc from "./lib/ipc";
+import { friendlyError } from "./lib/errors";
 import { joinFrontmatter, splitFrontmatter } from "./lib/frontmatter";
 import { resolveLink } from "./lib/links";
 import { askConfirm } from "./lib/dialogs";
-import { addTab, closeTab as closeTabPure, dropUnder, isUnder, loadSavedTabs, restoreTabs, saveTabs } from "./lib/tabs";
+import { addTab, closeTab as closeTabPure, dropUnder, isUnder, loadSavedTabs, remapTabs, renameUnder, restoreTabs, saveTabs } from "./lib/tabs";
 import { convertForImport, uniquePath } from "./lib/import";
 import { alwaysNotice } from "./lib/memory";
 import { TEMPLATES, defaultsFor, stringifySchema, type Schema } from "./lib/schema";
 
+export interface ToastItem {
+  id: number;
+  kind: "info" | "success" | "error";
+  text: string;
+}
+
 interface State {
   workspace: string | null;
+  recentWorkspaces: string[];
   tree: ipc.TreeNode[];
   current: string | null;
   /** open notes, in tab order */
@@ -33,10 +41,12 @@ interface State {
   body: string;
   /** bumps whenever a note is loaded, so the editor can reset its content */
   loadId: number;
-  error: string | null;
-  /** neutral status message (e.g. import results) */
-  notice: string | null;
+  saveState: "idle" | "saving" | "saved";
+  externalChange: boolean;
+  toasts: ToastItem[];
 
+  initWorkspace: () => Promise<void>;
+  openWorkspacePath: (dir: string) => Promise<void>;
   chooseWorkspace: () => Promise<void>;
   refresh: () => Promise<void>;
   openNote: (path: string) => Promise<void>;
@@ -53,7 +63,7 @@ interface State {
   setMemoryOpen: (open: boolean) => void;
   /** open Settings straight on a section, e.g. "memory" */
   openSettings: (section: string) => void;
-  /** reload the memory digest; with `announce`, flag changed watch-outs in the notice bar */
+  /** reload the memory digest; with `announce`, flag changed watch-outs in a toast */
   refreshMemory: (announce?: boolean) => Promise<void>;
   /** write any pending debounced edit to disk now */
   saveNow: () => Promise<void>;
@@ -64,21 +74,52 @@ interface State {
   setAiSettingsOpen: (open: boolean) => void;
   createCollection: (name: string, templateKey: string) => Promise<void>;
   newCollectionNote: (dir: string, name: string, schema: Schema) => Promise<void>;
+  rename: (from: string, to: string) => Promise<void>;
   remove: (path: string) => Promise<void>;
+  handleExternalChange: (ev: ipc.WorkspaceChanged) => Promise<void>;
+  reloadCurrent: () => Promise<void>;
+  dismissExternalChange: () => void;
+  pushToast: (kind: ToastItem["kind"], text: string) => void;
+  dismissToast: (id: number) => void;
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
+let nextToastId = 1;
+let initPromise: Promise<void> | null = null;
+const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
 export const useStore = create<State>((set, get) => {
+  const pushToast = (kind: ToastItem["kind"], text: string) => {
+    const id = nextToastId++;
+    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, text }] }));
+    if (kind !== "error") {
+      const t = setTimeout(() => get().dismissToast(id), 5000);
+      toastTimers.set(id, t);
+    }
+  };
+
+  const dismissToast = (id: number) => {
+    const t = toastTimers.get(id);
+    if (t) {
+      clearTimeout(t);
+      toastTimers.delete(id);
+    }
+    set((s) => ({ toasts: s.toasts.filter((x) => x.id !== id) }));
+  };
+
   const scheduleSave = () => {
     clearTimeout(saveTimer);
+    set({ saveState: "saving" });
     saveTimer = setTimeout(async () => {
+      saveTimer = undefined;
       const { current, data, body } = get();
       if (!current) return;
       try {
         await ipc.writeNote(current, joinFrontmatter(data, body));
+        set({ saveState: "saved" });
       } catch (e) {
-        set({ error: String(e) });
+        set({ saveState: "idle" });
+        pushToast("error", friendlyError(e));
       }
     }, 600);
   };
@@ -88,20 +129,50 @@ export const useStore = create<State>((set, get) => {
     clearTimeout(saveTimer);
     saveTimer = undefined;
     const { current, data, body } = get();
-    if (current) await ipc.writeNote(current, joinFrontmatter(data, body));
+    if (current) {
+      await ipc.writeNote(current, joinFrontmatter(data, body));
+      set({ saveState: "saved" });
+    }
   };
 
   const guard = async (fn: () => Promise<void>) => {
     try {
-      set({ error: null });
       await fn();
     } catch (e) {
-      set({ error: String(e) });
+      pushToast("error", friendlyError(e));
     }
   };
 
+  const openWorkspacePath = async (dir: string) =>
+    guard(async () => {
+      await flush();
+      const tree = await ipc.openWorkspace(dir);
+      const recentWorkspaces = await ipc.getRecentWorkspaces().catch(() => [dir]);
+      const files = new Set<string>();
+      const walk = (nodes: ipc.TreeNode[]) => nodes.forEach((n) => (n.is_dir ? walk(n.children) : files.add(n.path)));
+      walk(tree);
+      const saved = restoreTabs(loadSavedTabs(dir), (p) => files.has(p));
+      set({
+        workspace: dir,
+        recentWorkspaces,
+        tree,
+        current: null,
+        tabs: saved.tabs,
+        split: null,
+        collection: null,
+        batch: null,
+        graph: false,
+        data: {},
+        body: "",
+        saveState: "idle",
+        externalChange: false,
+      });
+      if (saved.active) await get().openNote(saved.active);
+    });
+
   return {
     workspace: null,
+    recentWorkspaces: [],
     tree: [],
     current: null,
     tabs: [],
@@ -116,20 +187,31 @@ export const useStore = create<State>((set, get) => {
     data: {},
     body: "",
     loadId: 0,
-    error: null,
-    notice: null,
+    saveState: "idle",
+    externalChange: false,
+    toasts: [],
+
+    pushToast,
+    dismissToast,
+    openWorkspacePath,
+
+    initWorkspace: () => {
+      if (initPromise) return initPromise;
+      initPromise = (async () => {
+        const recentWorkspaces = await ipc.getRecentWorkspaces().catch(() => [] as string[]);
+        set({ recentWorkspaces });
+        if (!get().workspace && recentWorkspaces[0]) {
+          await openWorkspacePath(recentWorkspaces[0]);
+        }
+      })();
+      return initPromise;
+    },
 
     chooseWorkspace: () =>
       guard(async () => {
         const dir = await ipc.pickFolder();
         if (!dir) return;
-        const tree = await ipc.openWorkspace(dir);
-        const files = new Set<string>();
-        const walk = (nodes: ipc.TreeNode[]) => nodes.forEach((n) => (n.is_dir ? walk(n.children) : files.add(n.path)));
-        walk(tree);
-        const saved = restoreTabs(loadSavedTabs(dir), (p) => files.has(p));
-        set({ workspace: dir, tree, current: null, tabs: saved.tabs, split: null, collection: null, batch: null, graph: false, data: {}, body: "" });
-        if (saved.active) await get().openNote(saved.active);
+        await openWorkspacePath(dir);
       }),
 
     refresh: () => guard(async () => set({ tree: await ipc.listTree() })),
@@ -140,7 +222,18 @@ export const useStore = create<State>((set, get) => {
         await flush();
         const text = await ipc.readNote(path);
         const { data, body } = splitFrontmatter(text);
-        set((s) => ({ notice: null, current: path, tabs: addTab(s.tabs, path), collection: null, batch: null, graph: false, data, body, loadId: s.loadId + 1 }));
+        set((s) => ({
+          current: path,
+          tabs: addTab(s.tabs, path),
+          collection: null,
+          batch: null,
+          graph: false,
+          data,
+          body,
+          loadId: s.loadId + 1,
+          saveState: "idle",
+          externalChange: false,
+        }));
       }),
 
     setBody: (body) => {
@@ -170,7 +263,7 @@ export const useStore = create<State>((set, get) => {
         if (r.next) await get().openNote(r.next);
         else {
           await flush();
-          set({ current: null, data: {}, body: "" });
+          set({ current: null, data: {}, body: "", saveState: "idle", externalChange: false });
         }
       }),
 
@@ -180,20 +273,28 @@ export const useStore = create<State>((set, get) => {
     openCollection: (dir) =>
       guard(async () => {
         await flush();
-        set({ collection: dir, batch: null, graph: false, current: null, data: {}, body: "" });
+        set({ collection: dir, batch: null, graph: false, current: null, data: {}, body: "", saveState: "idle", externalChange: false });
       }),
 
     openBatch: (dir) =>
       guard(async () => {
         await flush();
-        set({ batch: dir, collection: null, graph: false, current: null, data: {}, body: "" });
+        set({ batch: dir, collection: null, graph: false, current: null, data: {}, body: "", saveState: "idle", externalChange: false });
       }),
 
-    saveNow: () => flush(),
+    saveNow: async () => {
+      await flush();
+      if (get().current && get().saveState === "idle") {
+        const { current, data, body } = get();
+        if (current) {
+          await ipc.writeNote(current, joinFrontmatter(data, body));
+          set({ saveState: "saved" });
+        }
+      }
+    },
 
     importDocuments: (paths) =>
       guard(async () => {
-        set({ notice: null });
         const existing: string[] = [];
         const walk = (nodes: ipc.TreeNode[]) => nodes.forEach((n) => (n.is_dir ? walk(n.children) : existing.push(n.path)));
         walk(get().tree);
@@ -213,15 +314,15 @@ export const useStore = create<State>((set, get) => {
           }
         }
         await get().refresh();
-        const parts = [done.length ? `Imported ${done.length} file(s) into the Imported folder.` : "", ...failed];
         if (done.length === 1) await get().openNote(done[0]);
-        set({ notice: parts.filter(Boolean).join(" ") || "Nothing imported." });
+        if (done.length) pushToast("success", `Imported ${done.length} file(s) into the Imported folder.`);
+        if (failed.length) pushToast("error", failed.join(" "));
       }),
 
     openGraph: () =>
       guard(async () => {
         await flush();
-        set({ graph: true, batch: null, collection: null, current: null, data: {}, body: "" });
+        set({ graph: true, batch: null, collection: null, current: null, data: {}, body: "", saveState: "idle", externalChange: false });
       }),
 
     openLink: (target) =>
@@ -249,7 +350,7 @@ export const useStore = create<State>((set, get) => {
         const memoryDigest = await ipc.memoryDigest();
         set({ memoryDigest });
         const msg = announce ? alwaysNotice(memoryDigest) : null;
-        if (msg && !get().notice) set({ notice: msg });
+        if (msg) pushToast("info", msg);
       } catch {
         set({ memoryDigest: null });
       }
@@ -281,16 +382,70 @@ export const useStore = create<State>((set, get) => {
         await get().refresh();
       }),
 
+    rename: (from, to) =>
+      guard(async () => {
+        await flush();
+        const res = await ipc.renameEntry(from, to);
+        const { tabs, current, split, collection, batch } = get();
+        set({
+          tabs: remapTabs(tabs, res.from, res.to),
+          current: current ? renameUnder(current, res.from, res.to) : null,
+          split: split ? renameUnder(split, res.from, res.to) : null,
+          collection: collection ? renameUnder(collection, res.from, res.to) : null,
+          batch: batch ? renameUnder(batch, res.from, res.to) : null,
+        });
+        await get().refresh();
+        const label = res.to.split("/").pop()?.replace(/\.md$/i, "") ?? res.to;
+        const links = res.updated_links > 0 ? ` (updated links in ${res.updated_links} note${res.updated_links === 1 ? "" : "s"})` : "";
+        pushToast("success", `Renamed to "${label}"${links}.`);
+      }),
+
     remove: (path) =>
       guard(async () => {
         await ipc.deleteEntry(path);
         const { current, collection, split, tabs } = get();
         // exact path or inside the deleted folder ("foo" must not match "foobar.md")
-        if (current && isUnder(current, path)) set({ current: null, data: {}, body: "" });
+        if (current && isUnder(current, path)) set({ current: null, data: {}, body: "", saveState: "idle", externalChange: false });
         if (collection && isUnder(collection, path)) set({ collection: null });
         set({ tabs: dropUnder(tabs, path), split: split && isUnder(split, path) ? null : split });
         await get().refresh();
       }),
+
+    handleExternalChange: async (ev) => {
+      if (ev.tree_changed) {
+        await get().refresh();
+      }
+      const cur = get().current;
+      if (cur && ev.modified.includes(cur)) {
+        if (saveTimer) {
+          set({ externalChange: true });
+        } else {
+          try {
+            const text = await ipc.readNote(cur);
+            const { data, body } = splitFrontmatter(text);
+            set((s) => ({ data, body, loadId: s.loadId + 1, externalChange: false, saveState: "idle" }));
+          } catch {
+            // file may have been removed concurrently
+          }
+        }
+      }
+    },
+
+    reloadCurrent: () =>
+      guard(async () => {
+        clearTimeout(saveTimer);
+        saveTimer = undefined;
+        const cur = get().current;
+        if (!cur) return;
+        const text = await ipc.readNote(cur);
+        const { data, body } = splitFrontmatter(text);
+        set((s) => ({ data, body, loadId: s.loadId + 1, externalChange: false, saveState: "idle" }));
+      }),
+
+    dismissExternalChange: () => {
+      set({ externalChange: false });
+      scheduleSave();
+    },
   };
 });
 

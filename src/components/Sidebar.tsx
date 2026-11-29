@@ -5,26 +5,96 @@ import { useStore } from "../store";
 import type { TreeNode } from "../lib/ipc";
 import { TEMPLATES } from "../lib/schema";
 import { askConfirm, askText } from "../lib/dialogs";
+import { useDismiss } from "../lib/useDismiss";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
-function Node({ node, depth }: { node: TreeNode; depth: number }) {
+const parentOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+const basenameOf = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
+
+function collectDirs(nodes: TreeNode[]): string[] {
+  const out: string[] = [];
+  for (const n of nodes) {
+    if (n.is_dir) {
+      out.push(n.path);
+      out.push(...collectDirs(n.children));
+    }
+  }
+  return out;
+}
+
+function Node({
+  node,
+  depth,
+  allDirs,
+  menuFor,
+  setMenuFor,
+}: {
+  node: TreeNode;
+  depth: number;
+  allDirs: string[];
+  menuFor: string | null;
+  setMenuFor: (p: string | null) => void;
+}) {
   const [open, setOpen] = useState(depth === 0);
+  const [moving, setMoving] = useState(false);
   const current = useStore((s) => s.current);
   const openNote = useStore((s) => s.openNote);
+  const rename = useStore((s) => s.rename);
   const remove = useStore((s) => s.remove);
   const newNote = useStore((s) => s.newNote);
   const openCollection = useStore((s) => s.openCollection);
   const openBatch = useStore((s) => s.openBatch);
+  const pushToast = useStore((s) => s.pushToast);
   const collection = useStore((s) => s.collection);
   const active = current === node.path;
+  const menuOpen = menuFor === node.path;
+  const closeMenu = () => {
+    setMenuFor(null);
+    setMoving(false);
+  };
+  const menuRef = useDismiss(menuOpen, closeMenu);
 
   const label = node.is_dir ? node.name : node.name.replace(/\.md$/, "");
+
+  const startRename = async () => {
+    closeMenu();
+    const raw = await askText({
+      title: node.is_dir ? "Rename folder" : "Rename note",
+      initial: label,
+      placeholder: "New name",
+      confirmLabel: "Rename",
+    });
+    if (!raw) return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    if (/[\\/]|\.\./.test(trimmed)) {
+      pushToast("error", "Names cannot contain slashes or `..`. Use Move to change folders.");
+      return;
+    }
+    const nextName = node.is_dir ? trimmed : trimmed.toLowerCase().endsWith(".md") ? trimmed : `${trimmed}.md`;
+    const parent = parentOf(node.path);
+    const to = parent ? `${parent}/${nextName}` : nextName;
+    if (to !== node.path) await rename(node.path, to);
+  };
+
+  const currentParent = parentOf(node.path);
+  const moveTargets = ["", ...allDirs].filter((dest) => {
+    if (dest === currentParent) return false;
+    if (node.is_dir && (dest === node.path || dest.startsWith(node.path + "/"))) return false;
+    return true;
+  });
 
   return (
     <div>
       <div
-        className="group flex items-center rounded text-sm hover:bg-[var(--bg-hover)]"
-        style={{ background: active || collection === node.path ? "var(--bg-hover)" : undefined }}
+        ref={menuRef}
+        className="group relative flex items-center rounded text-sm hover:bg-[var(--bg-hover)]"
+        style={{ background: active || collection === node.path || menuOpen ? "var(--bg-hover)" : undefined }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMoving(false);
+          setMenuFor(node.path);
+        }}
       >
         <button
           type="button"
@@ -32,6 +102,12 @@ function Node({ node, depth }: { node: TreeNode; depth: number }) {
           style={{ paddingLeft: 8 + depth * 14 }}
           aria-expanded={node.is_dir ? open : undefined}
           aria-current={active ? "page" : undefined}
+          onKeyDown={(e) => {
+            if (e.key === "F2") {
+              e.preventDefault();
+              void startRename();
+            }
+          }}
           onClick={() => {
             if (!node.is_dir) return openNote(node.path);
             setOpen(!open);
@@ -41,21 +117,13 @@ function Node({ node, depth }: { node: TreeNode; depth: number }) {
           <span className="w-4 flex justify-center shrink-0" style={{ color: "var(--fg-dim)" }}>
             <Icon name={node.is_dir ? (open ? "chevronDown" : "chevronRight") : "dot"} size={14} />
           </span>
-          {node.has_schema && <span className="shrink-0" style={{ color: "var(--fg-dim)" }} title="Collection"><Icon name="table" size={13} /></span>}
+          {node.has_schema && (
+            <span className="shrink-0" style={{ color: "var(--fg-dim)" }} title="Collection">
+              <Icon name="table" size={13} />
+            </span>
+          )}
           <span className="truncate">{label}</span>
         </button>
-        {node.is_dir && (
-          <IconButton
-            icon="wand"
-            size={14}
-            className="row-actions !p-1"
-            label={`AI: organise notes in ${node.name}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              openBatch(node.path);
-            }}
-          />
-        )}
         {node.is_dir && (
           <IconButton
             icon="plus"
@@ -70,42 +138,223 @@ function Node({ node, depth }: { node: TreeNode; depth: number }) {
           />
         )}
         <IconButton
-          icon="trash"
+          icon="moreHorizontal"
           size={14}
-          className="row-actions !p-1 mr-1"
-          label={`Delete ${label}`}
-          onClick={async (e) => {
+          className={menuOpen ? "!p-1 mr-1 opacity-100" : "row-actions !p-1 mr-1"}
+          label={`Actions for ${label}`}
+          onClick={(e) => {
             e.stopPropagation();
-            const ok = await askConfirm({
-              title: `Delete ${node.name}?`,
-              message: node.is_dir ? "The folder and everything inside it will be deleted from disk." : "The file will be deleted from disk.",
-              confirmLabel: "Delete",
-              danger: true,
-            });
-            if (ok) remove(node.path);
+            setMoving(false);
+            setMenuFor(menuOpen ? null : node.path);
           }}
         />
+        {menuOpen && (
+          <div
+            role="menu"
+            className="absolute right-1 top-full z-40 mt-0.5 w-48 rounded-lg border py-1 shadow-lg text-xs"
+            style={{ background: "var(--bg)", borderColor: "var(--border)" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+              onClick={() => void startRename()}
+            >
+              <Icon name="pencil" size={13} />
+              <span className="flex-1">Rename…</span>
+              <span style={{ color: "var(--fg-dim)" }}>F2</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={moveTargets.length === 0}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              onClick={() => setMoving((m) => !m)}
+            >
+              <Icon name="folderInput" size={13} />
+              <span className="flex-1">Move to…</span>
+              <Icon name={moving ? "chevronDown" : "chevronRight"} size={12} />
+            </button>
+            {moving && (
+              <div className="max-h-36 overflow-y-auto border-y my-1 py-1" style={{ borderColor: "var(--border)", background: "var(--bg-side)" }}>
+                {moveTargets.map((dest) => (
+                  <button
+                    key={dest || "__root"}
+                    type="button"
+                    role="menuitem"
+                    className="block w-full truncate px-5 py-1 text-left hover:bg-[var(--bg-hover)]"
+                    onClick={async () => {
+                      closeMenu();
+                      const to = dest ? `${dest}/${node.name}` : node.name;
+                      await rename(node.path, to);
+                    }}
+                  >
+                    {dest || "Workspace root"}
+                  </button>
+                ))}
+              </div>
+            )}
+            {node.is_dir && (
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                onClick={() => {
+                  closeMenu();
+                  openBatch(node.path);
+                }}
+              >
+                <Icon name="wand" size={13} />
+                <span>AI organise…</span>
+              </button>
+            )}
+            <div className="my-1 border-t" style={{ borderColor: "var(--border)" }} />
+            <button
+              type="button"
+              role="menuitem"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+              style={{ color: "var(--danger)" }}
+              onClick={async () => {
+                closeMenu();
+                const ok = await askConfirm({
+                  title: `Delete ${node.name}?`,
+                  message: node.is_dir ? "The folder and everything inside it will be deleted from disk." : "The file will be deleted from disk.",
+                  confirmLabel: "Delete",
+                  danger: true,
+                });
+                if (ok) remove(node.path);
+              }}
+            >
+              <Icon name="trash" size={13} />
+              <span>Delete</span>
+            </button>
+          </div>
+        )}
       </div>
-      {node.is_dir && open && node.children.map((c) => <Node key={c.path} node={c} depth={depth + 1} />)}
+      {node.is_dir && open && node.children.map((c) => <Node key={c.path} node={c} depth={depth + 1} allDirs={allDirs} menuFor={menuFor} setMenuFor={setMenuFor} />)}
     </div>
   );
 }
 
 export function Sidebar() {
-  const { workspace, tree, newNote, newFolder, createCollection, chooseWorkspace, setAiSettingsOpen, openGraph, importDocuments, setMemoryOpen, memoryDigest } = useStore();
+  const {
+    workspace,
+    recentWorkspaces,
+    tree,
+    newNote,
+    newFolder,
+    createCollection,
+    chooseWorkspace,
+    openWorkspacePath,
+    setAiSettingsOpen,
+    openGraph,
+    importDocuments,
+    setMemoryOpen,
+    memoryDigest,
+  } = useStore();
   const attention = attentionCount(memoryDigest);
   const [picking, setPicking] = useState(false);
+  const [wsOpen, setWsOpen] = useState(false);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const wsRef = useDismiss(wsOpen, () => setWsOpen(false));
+  const pickRef = useDismiss(picking, () => setPicking(false));
+  const allDirs = collectDirs(tree);
+
   return (
     <aside className="w-64 shrink-0 flex flex-col border-r" style={{ background: "var(--bg-side)", borderColor: "var(--border)" }}>
-      <div className="px-3 pt-3 pb-1">
-        <button className="w-full text-left font-semibold truncate" onClick={chooseWorkspace} title={workspace ? `${workspace} (click to switch folder)` : "Open a folder"}>
-          {workspace ? workspace.split(/[\\/]/).pop() : "paperRock"}
+      <div ref={wsRef} className="relative px-2 pt-2.5 pb-1">
+        <button
+          type="button"
+          aria-expanded={wsOpen}
+          aria-haspopup="menu"
+          className="w-full flex items-center gap-1.5 px-2 py-1 rounded text-left font-semibold hover:bg-[var(--bg-hover)]"
+          onClick={() => setWsOpen((o) => !o)}
+          title={workspace ? `${workspace} (switch workspace)` : "Open a folder"}
+        >
+          <span className="flex-1 truncate">{workspace ? basenameOf(workspace) : "paperRock"}</span>
+          <span style={{ color: "var(--fg-dim)" }}>
+            <Icon name="chevronDown" size={14} />
+          </span>
         </button>
+        {wsOpen && (
+          <div
+            role="menu"
+            className="absolute left-2 right-2 top-full z-40 mt-0.5 rounded-lg border py-1 shadow-lg text-xs"
+            style={{ background: "var(--bg)", borderColor: "var(--border)" }}
+          >
+            {recentWorkspaces.length > 0 && (
+              <>
+                <div className="px-2.5 py-1 text-[10px] uppercase tracking-wide" style={{ color: "var(--fg-dim)" }}>
+                  Recent workspaces
+                </div>
+                {recentWorkspaces.map((dir) => {
+                  const active = workspace?.toLowerCase() === dir.toLowerCase();
+                  return (
+                    <button
+                      key={dir}
+                      type="button"
+                      role="menuitem"
+                      className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                      onClick={() => {
+                        setWsOpen(false);
+                        if (!active) void openWorkspacePath(dir);
+                      }}
+                    >
+                      <span className="flex-1 min-w-0">
+                        <span className="block font-medium truncate">{basenameOf(dir)}</span>
+                        <span className="block truncate text-[11px]" style={{ color: "var(--fg-dim)" }}>{dir}</span>
+                      </span>
+                      {active && <Icon name="check" size={13} />}
+                    </button>
+                  );
+                })}
+                <div className="my-1 border-t" style={{ borderColor: "var(--border)" }} />
+              </>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+              onClick={() => {
+                setWsOpen(false);
+                void chooseWorkspace();
+              }}
+            >
+              <Icon name="folderInput" size={13} />
+              <span>Open folder…</span>
+            </button>
+          </div>
+        )}
       </div>
+
       <div className="px-2 pb-2 flex items-center">
         <IconButton icon="plus" label="New note" onClick={async () => { const n = await askText({ title: "New note", placeholder: "Note name" }); if (n) newNote("", n); }} />
         <IconButton icon="folderPlus" label="New folder" onClick={async () => { const n = await askText({ title: "New folder", placeholder: "Folder name" }); if (n) newFolder(n); }} />
-        <IconButton icon="table" label="New collection from template" onClick={() => setPicking(!picking)} />
+        <div ref={pickRef} className="relative">
+          <IconButton icon="table" label="New collection from template" onClick={() => setPicking((p) => !p)} />
+          {picking && (
+            <div
+              className="absolute left-0 top-full z-40 mt-1 w-48 rounded-lg border p-1 shadow-lg text-sm"
+              style={{ background: "var(--bg)", borderColor: "var(--border)" }}
+            >
+              {TEMPLATES.map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  className="block w-full text-left px-2 py-1 rounded hover:bg-[var(--bg-hover)]"
+                  onClick={async () => {
+                    setPicking(false);
+                    const n = await askText({ title: `New ${t.label.toLowerCase()} collection`, message: "This creates a folder with a schema.", initial: t.schema.name, confirmLabel: "Create" });
+                    if (n) createCollection(n, t.key);
+                  }}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <span className="flex-1" />
         <IconButton
           icon="import"
@@ -120,26 +369,12 @@ export function Sidebar() {
         {memoryDigest && <IconButton icon="memory" label="Agent memory: inbox and what changed" badge={attention} onClick={() => setMemoryOpen(true)} />}
         <IconButton icon="settings" label="Settings" onClick={() => setAiSettingsOpen(true)} />
       </div>
-      {picking && (
-        <div className="mx-2 mb-2 rounded border p-1 text-sm" style={{ borderColor: "var(--border)" }}>
-          {TEMPLATES.map((t) => (
-            <button
-              key={t.key}
-              className="block w-full text-left px-2 py-1 rounded hover:bg-[var(--bg-hover)]"
-              onClick={async () => {
-                setPicking(false);
-                const n = await askText({ title: `New ${t.label.toLowerCase()} collection`, message: "This creates a folder with a schema.", initial: t.schema.name, confirmLabel: "Create" });
-                if (n) createCollection(n, t.key);
-              }}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-      )}
+
       <div className="px-2 pb-1 text-xs" style={{ color: "var(--fg-dim)" }}>Ctrl+K to search · Ctrl+W closes a tab</div>
       <nav aria-label="Notes" className="flex-1 overflow-y-auto px-1 pb-3">
-        {tree.map((n) => <Node key={n.path} node={n} depth={0} />)}
+        {tree.map((n) => (
+          <Node key={n.path} node={n} depth={0} allDirs={allDirs} menuFor={menuFor} setMenuFor={setMenuFor} />
+        ))}
       </nav>
     </aside>
   );
