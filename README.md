@@ -5,7 +5,7 @@
 **One Git-backed, local-first AI memory vault & reusable skills bank — shared across every IDE and coding agent via MCP.**
 
 [![CI](https://github.com/MacMbizo/paperRock/actions/workflows/ci.yml/badge.svg)](https://github.com/MacMbizo/paperRock/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: Private](https://img.shields.io/badge/License-Private%20%2F%20All%20Rights%20Reserved-B91C1C.svg)](LICENSE)
 [![Built with Tauri 2](https://img.shields.io/badge/Tauri-2.x-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024%20Edition-000000?logo=rust&logoColor=white)](src-tauri/Cargo.toml)
 [![React 19](https://img.shields.io/badge/React-19-149ECA?logo=react&logoColor=white)](package.json)
@@ -177,4 +177,4 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before
 
 ## License
 
-Released under the [MIT License](LICENSE).
+Copyright © 2026 MacMbizo. All rights reserved. See [LICENSE](LICENSE) for details.
