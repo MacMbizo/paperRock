@@ -13,6 +13,7 @@ mod claude_setup;
 mod embed;
 mod git;
 mod growth;
+pub mod ide_setup;
 pub mod mcp;
 mod memory;
 pub mod nudge;
@@ -1327,6 +1328,91 @@ fn memory_targets() -> Vec<memory::TargetInfo> {
     memory::targets()
 }
 
+fn user_home() -> Result<PathBuf, String> {
+    std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(PathBuf::from)
+        .map_err(|_| "no home folder".to_string())
+}
+
+fn appdata_dir() -> Option<PathBuf> {
+    std::env::var("APPDATA").ok().filter(|s| !s.trim().is_empty()).map(PathBuf::from)
+}
+
+#[tauri::command]
+fn ide_mcp_statuses(app: tauri::AppHandle, local_client: Option<bool>) -> Result<Vec<ide_setup::IdeClientStatus>, String> {
+    let vault = vault_of(&app)?;
+    let (exe, _) = mcp_info()?;
+    Ok(ide_setup::status_all(
+        &user_home()?,
+        appdata_dir().as_deref(),
+        &exe,
+        &vault.to_string_lossy(),
+        local_client.unwrap_or(false),
+    ))
+}
+
+#[tauri::command]
+fn ide_mcp_install(app: tauri::AppHandle, client_id: String, local_client: bool) -> Result<ide_setup::IdeClientStatus, String> {
+    let vault = vault_of(&app)?;
+    let (exe, found) = mcp_info()?;
+    if !found {
+        return Err("the MCP server (paperrock-mcp) was not found next to the app".into());
+    }
+    ide_setup::install_client(
+        &user_home()?,
+        appdata_dir().as_deref(),
+        &client_id,
+        &exe,
+        &vault.to_string_lossy(),
+        local_client,
+    )
+}
+
+#[tauri::command]
+fn ide_mcp_remove(app: tauri::AppHandle, client_id: String, local_client: bool) -> Result<ide_setup::IdeClientStatus, String> {
+    let vault = vault_of(&app)?;
+    let (exe, _) = mcp_info()?;
+    ide_setup::remove_client(
+        &user_home()?,
+        appdata_dir().as_deref(),
+        &client_id,
+        &exe,
+        &vault.to_string_lossy(),
+        local_client,
+    )
+}
+
+#[tauri::command]
+fn memory_briefing_preview(
+    app: tauri::AppHandle,
+    ws: State<Workspace>,
+    project: Option<String>,
+    domain: Option<String>,
+    local_client: bool,
+) -> Result<String, String> {
+    let vault = vault_of(&app)?;
+    let workspace = ws.0.lock().unwrap().clone();
+    Ok(mcp::preview_briefing(
+        &vault,
+        workspace.as_deref(),
+        local_client,
+        project.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        domain.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    ))
+}
+
+#[tauri::command]
+fn memory_vault_history(app: tauri::AppHandle, limit: Option<usize>) -> Result<Vec<git::Commit>, String> {
+    let vault = vault_of(&app)?;
+    git::log_all(&vault, limit.unwrap_or(80))
+}
+
+#[tauri::command]
+fn memory_supersede(app: tauri::AppHandle, keep_slug: String, replace_slug: String) -> Result<(), String> {
+    memory::supersede(&vault_of(&app)?, &keep_slug, &replace_slug)
+}
+
 #[tauri::command]
 fn memory_health(app: tauri::AppHandle) -> Result<memory::Health, String> {
     Ok(memory::health(&vault_of(&app)?))
@@ -1821,6 +1907,12 @@ pub fn run() {
             memory_project_preview,
             memory_project_write,
             memory_targets,
+            ide_mcp_statuses,
+            ide_mcp_install,
+            ide_mcp_remove,
+            memory_briefing_preview,
+            memory_vault_history,
+            memory_supersede,
             memory_health,
             memory_create,
             claude_mcp_status,

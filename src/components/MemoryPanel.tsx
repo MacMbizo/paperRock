@@ -6,6 +6,8 @@ import { TYPES, TYPE_LABELS, formatOrigin, groupByType, joinScope, matchesQuery,
 import { NUDGE_OPTIONS, parseGlobs, type NudgeMode } from "../lib/growth";
 import { useStore, type MemoryTab } from "../store";
 import { Icon, IconButton } from "./icons";
+import { ActivityView } from "./ActivityView";
+import { BriefingPreview } from "./BriefingPreview";
 import { MemoryForm } from "./MemoryForm";
 import { ProjectsView } from "./ProjectsView";
 import { GrowthView } from "./GrowthView";
@@ -318,8 +320,10 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
 
   const [listing, setListing] = useState<ipc.MemoryListing | null>(null);
   const [digest, setDigest] = useState<ipc.MemoryDigest | null>(null);
+  const [healthData, setHealthData] = useState<ipc.MemoryHealth | null>(null);
   const [libraryItems, setLibraryItems] = useState<ipc.LibraryItem[]>([]);
   const [focusSkill, setFocusSkill] = useState<string | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [openKeyState, setOpenKeyState] = useState<{ forFocus: string | null; key: string | null } | null>(null);
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
@@ -330,14 +334,16 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
 
   const load = useCallback(async () => {
     try {
-      const [l, d, lib] = await Promise.all([
+      const [l, d, lib, h] = await Promise.all([
         ipc.memoryList(),
         ipc.memoryDigest(),
         ipc.vaultLibraryList().catch(() => [] as ipc.LibraryItem[]),
+        ipc.memoryHealth().catch(() => null),
       ]);
       setListing(l);
       setDigest(d);
       setLibraryItems(lib);
+      setHealthData(h);
     } catch (e) {
       setErr(friendlyError(e));
     }
@@ -350,12 +356,14 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
       ipc.memoryList(),
       ipc.memoryDigest(),
       ipc.vaultLibraryList().catch(() => [] as ipc.LibraryItem[]),
+      ipc.memoryHealth().catch(() => null),
     ])
-      .then(([l, d, lib]) => {
+      .then(([l, d, lib, h]) => {
         if (!live) return;
         setListing(l);
         setDigest(d);
         setLibraryItems(lib);
+        setHealthData(h);
       })
       .catch((e) => live && setErr(friendlyError(e)));
     return () => {
@@ -444,6 +452,20 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
           </p>
         </div>
         <div className="flex-1" />
+        {listing && (
+          <button
+            type="button"
+            className={secondary + " inline-flex items-center gap-1.5"}
+            style={{
+              ...border,
+              background: previewOpen ? "var(--accent-soft)" : undefined,
+              color: previewOpen ? "var(--accent)" : undefined,
+            }}
+            onClick={() => setPreviewOpen((v) => !v)}
+          >
+            Preview briefing
+          </button>
+        )}
         <button
           type="button"
           className={secondary + " inline-flex items-center gap-1.5"}
@@ -451,7 +473,7 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
           onClick={() => useStore.getState().openSettings("memory")}
         >
           <Icon name="settings" size={13} />
-          Setup & hooks
+          Setup &amp; hooks
         </button>
         {notesEnabled && current && (
           <button
@@ -483,15 +505,18 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
             <span className="text-[11px] uppercase tracking-wide mr-1" style={dim}>Review</span>
             {tabBtn("inbox", "Inbox", listing.inbox.length)}
             {tabBtn("changes", "What changed", changed.length)}
+            {tabBtn("activity", "Activity")}
             <span className="mx-2 h-4 border-l" style={border} aria-hidden="true" />
             <span className="text-[11px] uppercase tracking-wide mr-1" style={dim}>Vault</span>
             {tabBtn("decisions", "Decisions", decisions.length)}
             {tabBtn("all", "All", listing.saved.length)}
             {tabBtn("skills", "Skills")}
             {tabBtn("projects", "Projects")}
-            {tabBtn("health", "Health")}
+            {tabBtn("health", "Health", healthData?.conflicts.length)}
             {tabBtn("growth", "Growth", (digest?.growth_due ? 1 : 0) + (digest?.focus_due ?? 0))}
           </div>
+
+          {previewOpen && <BriefingPreview saved={listing.saved} onClose={() => setPreviewOpen(false)} />}
 
           {tab === "inbox" && (
             <>
@@ -499,6 +524,24 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
               {listing.inbox.length === 0 && <p className="text-sm" style={dim}>Nothing waiting.</p>}
               {listing.inbox.map((i) => card(i.proposal, true, i.existing))}
             </>
+          )}
+
+          {tab === "activity" && (
+            <ActivityView
+              saved={listing.saved}
+              libraryItems={libraryItems}
+              onOpenMemory={(slug) => {
+                setFocusSkill(null);
+                setMemoryTab("all");
+                setQuery("");
+                setOpenKeyState({ forFocus: null, key: `s:${slug}` });
+              }}
+              onOpenSkill={(name) => {
+                setFocusSkill(name);
+                setMemoryTab("skills");
+                setOpenKeyState({ forFocus: null, key: null });
+              }}
+            />
           )}
 
           {tab === "changes" && digest && (
@@ -538,7 +581,14 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
             </>
           )}
 
-          {tab === "health" && <HealthView saved={listing.saved} renderCard={(m) => card(m, false)} />}
+          {tab === "health" && (
+            <HealthView
+              saved={listing.saved}
+              onChanged={() => void load()}
+              onToast={showToast}
+              renderCard={(m) => card(m, false)}
+            />
+          )}
 
           {tab === "growth" && (
             <GrowthView

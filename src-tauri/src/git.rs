@@ -89,6 +89,17 @@ pub fn log(root: &Path, rel_path: &str) -> Result<Vec<Commit>, String> {
     Ok(parse_log(&out))
 }
 
+/// Recent repository-wide commits across the vault (used for Cross-Agent Activity Timeline).
+pub fn log_all(root: &Path, limit: usize) -> Result<Vec<Commit>, String> {
+    if !root.join(".git").exists() || git(root, &["rev-parse", "--verify", "HEAD"]).is_err() {
+        return Ok(vec![]);
+    }
+    let fmt = format!("--format=%H{SEP}%h{SEP}%aI{SEP}%s");
+    let cap = limit.clamp(1, 200).to_string();
+    let out = git(root, &["log", "-n", &cap, &fmt])?;
+    Ok(parse_log(&out))
+}
+
 /// Revisions are passed to git, so only hex object names are accepted (no option or ref injection).
 pub fn valid_rev(rev: &str) -> bool {
     (4..=40).contains(&rev.len()) && rev.chars().all(|c| c.is_ascii_hexdigit())
@@ -151,6 +162,7 @@ mod tests {
         assert_eq!(history[0].message, "Snapshot");
         assert_eq!(history[1].message, "First version");
         assert_eq!(log(&d, "b.md").unwrap().len(), 1, "history is per file");
+        assert_eq!(log_all(&d, 10).unwrap().len(), 2);
         assert_eq!(show(&d, &history[1].hash, "a.md").unwrap(), "one");
         assert_eq!(show(&d, &history[0].short, "a.md").unwrap(), "two");
         assert!(show(&d, "--help", "a.md").is_err());

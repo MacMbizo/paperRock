@@ -283,17 +283,46 @@ export interface ExportTarget {
   label: string;
   path: string;
 }
+export interface MemoryConflict {
+  a: Memory;
+  b: Memory;
+  reason: string;
+}
+
 export interface MemoryHealth {
   stale: Memory[];
   expired: Memory[];
   unused: Memory[];
   overlaps: [Memory, Memory][];
   low_confidence: Memory[];
+  conflicts: MemoryConflict[];
   total: number;
 }
 export const memoryTargets = () => invoke<ExportTarget[]>("memory_targets");
 export const memoryHealth = () => invoke<MemoryHealth>("memory_health");
 export const memoryCreate = (memory: NewMemory) => invoke<string>("memory_create", { memory });
+export const memorySupersede = (keepSlug: string, replaceSlug: string) =>
+  invoke<void>("memory_supersede", { keepSlug, replaceSlug });
+export const memoryBriefingPreview = (project?: string, domain?: string, localClient = false) =>
+  invoke<string>("memory_briefing_preview", { project, domain, localClient });
+export const memoryVaultHistory = (limit = 80) => invoke<Commit[]>("memory_vault_history", { limit });
+
+export interface IdeClientStatus {
+  id: string;
+  name: string;
+  config_path: string;
+  detected: boolean;
+  status: "current" | "stale" | "none" | "error";
+  can_install: boolean;
+  snippet: string;
+  error: string | null;
+}
+export const ideMcpStatuses = (localClient = false) =>
+  invoke<IdeClientStatus[]>("ide_mcp_statuses", { localClient });
+export const ideMcpInstall = (clientId: string, localClient: boolean) =>
+  invoke<IdeClientStatus>("ide_mcp_install", { clientId, localClient });
+export const ideMcpRemove = (clientId: string, localClient: boolean) =>
+  invoke<IdeClientStatus>("ide_mcp_remove", { clientId, localClient });
 
 export interface GrowthInfo {
   allow_cloud: boolean;

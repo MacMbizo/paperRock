@@ -7,6 +7,7 @@ import type { MemorySetup } from "../lib/useMemorySetup";
 import { askText } from "../lib/dialogs";
 import { useStore } from "../store";
 import { ClaudeSetup } from "./ClaudeSetup";
+import { IdeHubSettings } from "./IdeHubSettings";
 
 const dim = { color: "var(--fg-dim)" } as const;
 const border = { borderColor: "var(--border)" } as const;
@@ -257,6 +258,7 @@ export function MemorySettings({ setup, onClose }: { setup: MemorySetup; onClose
           </div>
         </details>
       )}
+      {st.exists && <IdeHubSettings />}
     </div>
   );
 }

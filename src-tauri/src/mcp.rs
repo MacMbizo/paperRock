@@ -48,7 +48,10 @@ const SUPPORTED: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 fn memory_tool_defs() -> Vec<Value> {
     vec![
         json!({"name": "memory_briefing", "description": "Get the user's memory briefing: preferences, corrections, lessons and project context saved by paperRock. Call this at the start of a session or project, then follow what it says about how this user likes to work.",
-            "inputSchema": {"type": "object", "properties": {"project": {"type": "string", "description": "Project name, to include that project's notes"}}}}),
+            "inputSchema": {"type": "object", "properties": {
+                "project": {"type": "string", "description": "Project name, to include that project's notes"},
+                "domain": {"type": "string", "description": "Optional domain or tech topics to prioritize (e.g. \"mobile, pwa\" or \"security\")"}
+            }}}),
         json!({"name": "memory_recall", "description": "Search the user's saved memories for a topic and read the details. Use before making choices the user may have opinions about (style, tools, UI, process).",
             "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "project": {"type": "string"}}, "required": ["query"]}}),
         json!({"name": "memory_remember", "description": "Save a durable learning about the user or a project: a preference, a correction they gave, a lesson from a mistake, project context. One fact per memory, with the reason. Never include secrets. Set explicit=true only when the user asked you to remember it. Depending on the user's mode, observed memories may wait in an inbox for their approval.",
@@ -149,12 +152,44 @@ fn opt<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn render_briefing(vault: &Path, ctx: &Ctx, project: Option<&str>) -> String {
-    let mut out = memory::briefing(vault, ctx.local_client, project, 5200);
-    let mut items = library_items(ctx);
+fn skill_matches_domain(item: &library::Item, tokens: &[String]) -> bool {
+    if tokens.is_empty() {
+        return false;
+    }
+    let hay = format!(
+        "{} {} {} {}",
+        item.name.to_lowercase(),
+        item.description.to_lowercase(),
+        item.category.to_lowercase(),
+        item.tags.join(" ").to_lowercase()
+    );
+    tokens.iter().any(|t| hay.contains(t.as_str()))
+}
+
+/// Full session-start briefing (memories + prioritized skills & agents index), usable by both MCP and the UI previewer.
+pub fn preview_briefing(
+    vault: &Path,
+    workspace: Option<&Path>,
+    local_client: bool,
+    project: Option<&str>,
+    domain: Option<&str>,
+) -> String {
+    let mut out = memory::briefing_for(vault, local_client, project, domain, 5200);
+    let domain_tokens: Vec<String> = domain
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|d| {
+            d.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+                .map(|t| t.trim().to_lowercase())
+                .filter(|t| t.chars().count() >= 2)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut items = library::scan_combined(Some(vault), workspace);
     items.sort_by(|a, b| {
         b.pinned
             .cmp(&a.pinned)
+            .then(skill_matches_domain(b, &domain_tokens).cmp(&skill_matches_domain(a, &domain_tokens)))
             .then(b.synthesized.cmp(&a.synthesized))
             .then(a.kind.cmp(&b.kind))
             .then(a.name.cmp(&b.name))
@@ -188,6 +223,11 @@ fn render_briefing(vault: &Path, ctx: &Ctx, project: Option<&str>) -> String {
     out
 }
 
+fn render_briefing(vault: &Path, ctx: &Ctx, project: Option<&str>, domain: Option<&str>) -> String {
+    let ws = if ctx.has_workspace { Some(ctx.root.as_path()) } else { None };
+    preview_briefing(vault, ws, ctx.local_client, project, domain)
+}
+
 fn format_recommendations(recs: &[library::SkillRecommendation]) -> String {
     if recs.is_empty() {
         return String::new();
@@ -206,7 +246,7 @@ fn format_recommendations(recs: &[library::SkillRecommendation]) -> String {
 fn memory_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<String, String> {
     let ws = if ctx.has_workspace { Some(ctx.root.as_path()) } else { None };
     match name {
-        "memory_briefing" => Ok(render_briefing(vault, ctx, opt(args, "project"))),
+        "memory_briefing" => Ok(render_briefing(vault, ctx, opt(args, "project"), opt(args, "domain"))),
         "memory_recall" => {
             let (query, project) = (arg(args, "query")?, opt(args, "project"));
             // meaning-based ranking when the user's local Ollama is available; keyword recall otherwise
@@ -255,15 +295,34 @@ fn memory_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<Stri
                 trigger: opt(args, "trigger").map(String::from),
                 linked,
             };
-            let mut msg = match memory::remember(vault, req)? {
-                memory::Outcome::Saved { slug, updated } => format!("{} memory \"{slug}\"", if updated { "updated" } else { "saved" }),
-                memory::Outcome::Queued { slug } => format!("proposed memory \"{slug}\"; it is waiting in the user's inbox for approval and is not active yet"),
+            let (mut msg, saved_slug) = match memory::remember(vault, req)? {
+                memory::Outcome::Saved { slug, updated } => (
+                    format!("{} memory \"{slug}\"", if updated { "updated" } else { "saved" }),
+                    slug,
+                ),
+                memory::Outcome::Queued { slug } => (
+                    format!("proposed memory \"{slug}\"; it is waiting in the user's inbox for approval and is not active yet"),
+                    slug,
+                ),
                 memory::Outcome::Similar { slug } => return Err(format!("a similar memory already exists: \"{slug}\". Reuse its name to update it, or pass force=true to save a separate one")),
             };
             let recs = library::recommend_skills(vault, ws, &[], &query_hint, 2);
             if let Some(first) = recs.first() {
                 let fn_name = if first.item.kind == "skills" { "get_skill" } else { "get_agent" };
                 msg.push_str(&format!("\nRelated skill: `{}` (call `{fn_name}`)", first.item.name));
+            }
+            if let Some(cand) = memory::scan(vault)
+                .into_iter()
+                .chain(memory::scan_inbox(vault))
+                .find(|m| m.slug == saved_slug)
+            {
+                let conflicts = memory::detect_conflicts_for(vault, &cand);
+                for (other, reason) in conflicts.into_iter().take(2) {
+                    msg.push_str(&format!(
+                        "\nWarning: possible contradiction with \"{}\" ({reason}) — review or supersede in paperRock Health tab.",
+                        other.slug
+                    ));
+                }
             }
             Ok(msg)
         }
@@ -461,7 +520,8 @@ pub fn handle(ctx: &Ctx, msg: &Value) -> Option<Value> {
             }
             if let (Some(v), "memory-briefing") = (&ctx.vault, wanted) {
                 let project = msg.pointer("/params/arguments/project").and_then(|p| p.as_str()).filter(|p| !p.is_empty());
-                let text = render_briefing(v, ctx, project);
+                let domain = msg.pointer("/params/arguments/domain").and_then(|p| p.as_str()).filter(|p| !p.is_empty());
+                let text = render_briefing(v, ctx, project, domain);
                 return reply(json!({"description": "Memory briefing", "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}));
             }
             let items = library_items(ctx);
@@ -487,7 +547,7 @@ pub fn handle(ctx: &Ctx, msg: &Value) -> Option<Value> {
         "resources/read" => {
             let uri = msg.pointer("/params/uri").and_then(|v| v.as_str()).unwrap_or("");
             if let (Some(v), true) = (&ctx.vault, uri == MEMORY_URI) {
-                return reply(json!({"contents": [{"uri": uri, "mimeType": "text/markdown", "text": render_briefing(v, ctx, None)}]}));
+                return reply(json!({"contents": [{"uri": uri, "mimeType": "text/markdown", "text": render_briefing(v, ctx, None, None)}]}));
             }
             match library_items(ctx).iter().find(|i| resource_uri(i) == uri) {
                 Some(i) => reply(json!({"contents": [{"uri": uri, "mimeType": "text/markdown", "text": library::instructions(i, None)}]})),
@@ -1113,6 +1173,36 @@ mod tests {
 
         let recall_text = tool_text_of(&c, "memory_recall", json!({"query": "CSS tokens"}));
         assert!(recall_text.contains("## Recommended skills & agents") && recall_text.contains("pwa-offline"));
+
+        // Domain briefing highlights domain focus and contradiction warning flags opposing guidance
+        call(
+            &c,
+            "memory_remember",
+            json!({
+                "name": "Tabs over spaces",
+                "type": "preference",
+                "description": "Always prefer tabs over spaces",
+                "body": "Use tabs in source files.",
+                "scope": "domain:formatting",
+                "explicit": true
+            }),
+        );
+        let domain_brief = tool_text_of(&c, "memory_briefing", json!({"domain": "formatting"}));
+        assert!(domain_brief.contains("Focus domain: formatting") && domain_brief.contains("Tabs over spaces"));
+
+        let conflict_reply = tool_text_of(
+            &c,
+            "memory_remember",
+            json!({
+                "name": "Spaces over tabs",
+                "type": "preference",
+                "description": "Use spaces instead of tabs",
+                "body": "Use 2 spaces.",
+                "scope": "domain:formatting",
+                "explicit": true
+            }),
+        );
+        assert!(conflict_reply.contains("possible contradiction") && conflict_reply.contains("tabs-over-spaces"));
 
         let lp = rpc(&c, json!({"jsonrpc":"2.0","id":9,"method":"prompts/get","params":{"name":"save-lessons"}}));
         assert!(lp["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("trigger"));

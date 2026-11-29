@@ -124,25 +124,31 @@ describe("growth helpers", () => {
 });
 
 describe("health helpers", () => {
-  const empty: MemoryHealth = { stale: [], expired: [], unused: [], overlaps: [], low_confidence: [], total: 0 };
+  const empty: MemoryHealth = { stale: [], expired: [], unused: [], overlaps: [], low_confidence: [], conflicts: [], total: 0 };
 
   it("returns nothing for a healthy vault", () => {
     expect(healthSections(empty)).toEqual([]);
     expect(healthIssueCount(empty)).toBe(0);
   });
 
-  it("orders sections by urgency, skips empty ones and flattens duplicate pairs", () => {
+  it("orders sections by urgency, skips empty ones, counts conflicts, and flattens duplicate pairs", () => {
     const a = mem({ slug: "a" });
     const b = mem({ slug: "b" });
-    const h: MemoryHealth = { ...empty, unused: [a], stale: [b], overlaps: [[a, b]] };
+    const h: MemoryHealth = {
+      ...empty,
+      unused: [a],
+      stale: [b],
+      overlaps: [[a, b]],
+      conflicts: [{ a, b, reason: "opposing preferences" }],
+    };
     const sections = healthSections(h);
     expect(sections.map((s) => s.key)).toEqual(["overlaps", "stale", "unused"]);
     expect(sections[0].items.map((m) => m.slug)).toEqual(["a", "b"]);
-    expect(healthIssueCount(h)).toBe(3);
+    expect(healthIssueCount(h)).toBe(4);
   });
 });
 
-import { joinScope, linkedMemoriesForNote, memoryTitle, projectNames, splitScope } from "./memory";
+import { domainSuggestions, joinScope, linkedMemoriesForNote, memoryTitle, projectNames, splitScope } from "./memory";
 
 describe("scope helpers", () => {
   it("splits and joins scopes", () => {
@@ -160,9 +166,10 @@ describe("scope helpers", () => {
     expect(memoryTitle({ name: "dark-mode", description: "" })).toBe("dark-mode");
   });
 
-  it("finds memories linked to a specific workspace note", () => {
-    const a = mem({ slug: "a", linked: ["note:Work/Spec.md", "memory:rule-1"] });
-    const b = mem({ slug: "b", linked: ["note:Other.md"] });
+  it("finds memories linked to a specific workspace note and suggests domains", () => {
+    const a = mem({ slug: "a", scope: "domain:Mobile", tags: ["PWA", "watch-out"], linked: ["note:Work/Spec.md", "memory:rule-1"] });
+    const b = mem({ slug: "b", scope: "global", tags: ["Rust"], linked: ["note:Other.md"] });
     expect(linkedMemoriesForNote([a, b], "work/spec.md").map((m) => m.slug)).toEqual(["a"]);
+    expect(domainSuggestions([a, b])).toEqual(["mobile", "pwa", "rust"]);
   });
 });

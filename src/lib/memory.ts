@@ -170,7 +170,30 @@ export function healthSections(h: MemoryHealth): { key: string; title: string; h
 }
 
 /** Total number of things worth a look. */
-export const healthIssueCount = (h: MemoryHealth): number => h.overlaps.length + h.expired.length + h.stale.length + h.low_confidence.length + h.unused.length;
+export const healthIssueCount = (h: MemoryHealth): number =>
+  h.overlaps.length +
+  h.expired.length +
+  h.stale.length +
+  h.low_confidence.length +
+  h.unused.length +
+  (h.conflicts?.length ?? 0);
+
+/** Distinct domain names (from `domain:<area>` scopes and memory tags) for Briefing Preview suggestions. */
+export function domainSuggestions(items: Memory[]): string[] {
+  const set = new Set<string>();
+  const skipTags = new Set(["strength", "watch-out", "growth"]);
+  for (const m of items) {
+    const dom = splitScope(m.scope);
+    if (dom.kind === "domain" && dom.name) {
+      set.add(dom.name.toLowerCase());
+    }
+    for (const tag of m.tags) {
+      const t = tag.trim().toLowerCase();
+      if (t && !skipTags.has(t)) set.add(t);
+    }
+  }
+  return [...set].sort((a, b) => a.localeCompare(b));
+}
 
 /** Saved memories linked to a workspace note (`linked` includes `note:<path>`). */
 export function linkedMemoriesForNote(memories: Memory[], notePath: string): Memory[] {
