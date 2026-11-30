@@ -140,7 +140,7 @@ function Node({
         <IconButton
           icon="moreHorizontal"
           size={14}
-          className={menuOpen ? "!p-1 mr-1 opacity-100" : "row-actions !p-1 mr-1"}
+          className={menuOpen ? "!p-1 mr-1 opacity-100 min-w-6 min-h-6 inline-flex items-center justify-center" : "row-actions !p-1 mr-1 min-w-6 min-h-6 inline-flex items-center justify-center"}
           label={`Actions for ${label}`}
           onClick={(e) => {
             e.stopPropagation();

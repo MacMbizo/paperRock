@@ -8,6 +8,7 @@ import { askText } from "../lib/dialogs";
 import { useStore } from "../store";
 import { ClaudeSetup } from "./ClaudeSetup";
 import { IdeHubSettings } from "./IdeHubSettings";
+import { Icon } from "./icons";
 
 const dim = { color: "var(--fg-dim)" } as const;
 const border = { borderColor: "var(--border)" } as const;
@@ -18,9 +19,9 @@ const MODES: { id: ipc.MemoryStatus["mode"]; label: string; note: string }[] = [
   { id: "auto", label: "Auto", note: "Agents save directly (personal profile notes still wait). Every change is in git history." },
 ];
 
-function Icon({ state }: { state: Step["state"] }) {
+function StepIcon({ state }: { state: Step["state"] }) {
   const common = "inline-flex items-center justify-center w-5 h-5 rounded-full text-xs shrink-0";
-  if (state === "done") return <span className={common} style={{ background: "var(--accent)", color: "var(--on-accent)" }} aria-label="Done">✓</span>;
+  if (state === "done") return <span className={common} style={{ background: "var(--accent)", color: "var(--on-accent)" }} role="img" aria-label="Done"><Icon name="check" size={12} /></span>;
   if (state === "attention") return <span className={common} style={{ background: "var(--warn)", color: "var(--on-warn)" }} aria-label="Needs attention">!</span>;
   if (state === "blocked") return <span className={common} style={{ border: "1px solid var(--border)", color: "var(--fg-dim)" }}>–</span>;
   return <span className={common} style={{ border: "2px solid var(--accent)" }} />;
@@ -206,12 +207,12 @@ export function MemorySettings({ setup, onClose }: { setup: MemorySetup; onClose
           return (
             <li key={s.id} className="rounded border mb-2" style={{ ...border, background: isOpen && next?.id === s.id ? "var(--bg-side)" : undefined }}>
               <button className="w-full text-left px-3 py-2 flex items-start gap-3" onClick={() => setOpen(isOpen ? "" : s.id)} disabled={s.state === "blocked"}>
-                <Icon state={s.state} />
+                <StepIcon state={s.state} />
                 <span className="flex-1 min-w-0">
                   <span className="block text-sm font-medium" style={s.state === "blocked" ? dim : undefined}>{s.title}</span>
                   <span className="block text-xs" style={dim}>{s.detail}</span>
                 </span>
-                {s.state !== "blocked" && <span className="text-xs mt-0.5" style={dim}>{isOpen ? "▾" : "▸"}</span>}
+                {s.state !== "blocked" && <span className="inline-flex mt-0.5" style={dim}><Icon name={isOpen ? "chevronDown" : "chevronRight"} size={14} /></span>}
               </button>
               {isOpen && <div className="px-3 pb-3 pl-11">{body(s)}</div>}
             </li>

@@ -21,7 +21,7 @@ export function ToastHost() {
           >
             <span className="w-2 h-2 rounded-full shrink-0" style={{ background: tone }} aria-hidden="true" />
             <span className="flex-1 min-w-0 break-words">{t.text}</span>
-            <IconButton icon="x" size={13} className="!p-1 shrink-0" label="Dismiss" onClick={() => dismiss(t.id)} />
+            <IconButton icon="x" size={13} className="!p-1 shrink-0 min-w-6 min-h-6 inline-flex items-center justify-center" label="Dismiss" onClick={() => dismiss(t.id)} />
           </div>
         );
       })}

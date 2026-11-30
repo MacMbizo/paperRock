@@ -5,6 +5,7 @@ import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
 import { counts as importCounts, inView, selectedByDefault, statusBadge, statusOf, type ImportView, type Tone } from "../lib/importStatus";
 import { formatOrigin, memoryTitle, parseTags } from "../lib/memory";
+import { Icon } from "./icons";
 import {
   DEFAULT_CATEGORIES,
   categoryCounts,
@@ -400,8 +401,8 @@ function SkillCard({
         <button type="button" className="flex-1 min-w-0 text-left" aria-expanded={open} onClick={onToggle}>
           <div className="flex items-center gap-1.5 flex-wrap">
             {item.pinned && (
-              <span className="text-xs font-semibold" style={{ color: "var(--accent)" }} title="Pinned — prioritized in MCP briefings">
-                ★
+              <span className="inline-flex" style={{ color: "var(--accent)" }} title="Pinned — prioritized in MCP briefings" aria-label="Pinned">
+                <Icon name="pin" size={13} filled />
               </span>
             )}
             <span className="font-medium font-mono text-sm">{item.name}</span>
@@ -414,7 +415,7 @@ function SkillCard({
                 style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                 title={`Stored in skills/synthesized/ · Revision ${Math.max(1, item.revision || 1)}`}
               >
-                ✦ Synthesized · v{Math.max(1, item.revision || 1)}
+                <span className="inline-flex items-center gap-1"><Icon name="merge" size={11} />Synthesized · v{Math.max(1, item.revision || 1)}</span>
               </span>
             )}
             <span className="text-[11px] px-1.5 py-0.5 rounded" style={{ background: "var(--bg-hover)", color: "var(--fg-dim)" }}>
@@ -444,14 +445,15 @@ function SkillCard({
           {isVault && (
             <button
               type="button"
-              className="text-xs px-1.5 py-1 rounded hover:bg-[var(--bg-hover)]"
+              className="p-1.5 rounded hover:bg-[var(--bg-hover)]"
               style={{ color: item.pinned ? "var(--accent)" : "var(--fg-dim)" }}
               title={item.pinned ? "Unpin skill" : "Pin skill to top"}
               aria-label={item.pinned ? `Unpin ${item.name}` : `Pin ${item.name}`}
+              aria-pressed={item.pinned}
               disabled={busy}
               onClick={(e) => void togglePinQuick(e)}
             >
-              {item.pinned ? "★" : "☆"}
+              <Icon name="pin" size={14} filled={item.pinned} />
             </button>
           )}
           <button
@@ -466,14 +468,14 @@ function SkillCard({
           {isVault && (
             <button
               type="button"
-              className="text-xs px-1.5 py-1 rounded hover:bg-[var(--bg-hover)]"
+              className="p-1.5 rounded hover:bg-[var(--bg-hover)]"
               style={{ color: "var(--danger)" }}
               title={`Delete ${item.name}`}
               aria-label={`Delete ${item.name}`}
               disabled={busy}
               onClick={(e) => void remove(e)}
             >
-              ×
+              <Icon name="trash" size={14} />
             </button>
           )}
         </div>
@@ -1050,7 +1052,7 @@ export function SkillsView({
     >
       <div className="space-y-0.5">
         <div className="font-semibold flex items-center gap-1.5 flex-wrap">
-          <span style={{ color: "var(--accent)" }}>✦ Synthesized Skill Growth</span>
+          <span className="inline-flex items-center gap-1.5" style={{ color: "var(--accent)" }}><Icon name="merge" size={14} />Synthesized Skill Growth</span>
           <span className="font-mono text-[11px] px-1.5 py-0.5 rounded" style={{ background: "var(--bg-hover)", color: "var(--fg-dim)" }}>
             skills/synthesized/
           </span>
@@ -1085,7 +1087,7 @@ export function SkillsView({
       </datalist>
 
       <p className="text-xs mb-3" style={dim}>
-        Pinned (<span className="font-semibold">★</span>) and synthesized (<span className="font-semibold">✦</span>, in <span className="font-mono">skills/synthesized/</span>) skills are automatically available to connected AIs; all other skills stay on demand via <span className="font-mono">list_library</span> and <span className="font-mono">get_skill</span>.
+        Pinned (<span className="inline-flex align-[-2px]" aria-hidden="true"><Icon name="pin" size={12} filled /></span>) and synthesized (<span className="inline-flex align-[-2px]" aria-hidden="true"><Icon name="merge" size={12} /></span>, in <span className="font-mono">skills/synthesized/</span>) skills are automatically available to connected AIs; all other skills stay on demand via <span className="font-mono">list_library</span> and <span className="font-mono">get_skill</span>.
       </p>
 
       {err && <div role="alert" className="mb-3 p-2.5 rounded text-sm error-box">{err}</div>}
@@ -1219,7 +1221,7 @@ export function SkillsView({
               setVisibleCount(60);
             }}
           >
-            ✦ Synthesized ({synthesizedCount})
+            <span className="inline-flex items-center gap-1"><Icon name="merge" size={12} />Synthesized ({synthesizedCount})</span>
           </button>
           {pinnedCount > 0 && (
             <button
@@ -1236,7 +1238,7 @@ export function SkillsView({
                 setVisibleCount(60);
               }}
             >
-              ★ Pinned ({pinnedCount})
+              <span className="inline-flex items-center gap-1"><Icon name="pin" size={12} filled />Pinned ({pinnedCount})</span>
             </button>
           )}
           {categoriesSummary.map((c) => {
@@ -1343,7 +1345,7 @@ export function SkillsView({
             disabled={bulkBusy || bulkSelectedTargets.length === 0}
             onClick={() => void runBulkUpdate(null, true, "Pinned")}
           >
-            ★ Pin
+            <span className="inline-flex items-center gap-1"><Icon name="pin" size={12} />Pin</span>
           </button>
           <button
             type="button"
@@ -1690,7 +1692,7 @@ export function SkillsView({
             </label>
             <label className="flex items-center gap-2 text-xs pt-4 cursor-pointer" style={dim}>
               <input type="checkbox" checked={newPinned} onChange={(e) => setNewPinned(e.target.checked)} />
-              <span>Pin to top ★</span>
+              <span>Pin to top</span>
             </label>
           </div>
           {creatingKind === "skills" && (
@@ -1800,13 +1802,21 @@ export function SkillsView({
                   aria-expanded={isOpen}
                   onClick={() => setOpenGroups((s) => ({ ...s, [g.category]: !isOpen }))}
                 >
-                  <span className="text-xs" style={dim}>{isOpen ? "▾" : "▸"}</span>
-                  <span className="font-semibold text-sm">
-                    {g.category === "Pinned"
-                      ? "★ Pinned"
-                      : g.category === "Synthesized"
-                        ? "✦ Synthesized from Memory"
-                        : g.category}
+                  <span className="inline-flex" style={dim}><Icon name={isOpen ? "chevronDown" : "chevronRight"} size={14} /></span>
+                  <span className="font-semibold text-sm inline-flex items-center gap-1.5">
+                    {g.category === "Pinned" ? (
+                      <>
+                        <Icon name="pin" size={13} filled />
+                        Pinned
+                      </>
+                    ) : g.category === "Synthesized" ? (
+                      <>
+                        <Icon name="merge" size={13} />
+                        Synthesized from Memory
+                      </>
+                    ) : (
+                      g.category
+                    )}
                   </span>
                   <span className="text-xs px-2 py-0.5 rounded-full" style={{ background: "var(--bg-hover)", color: "var(--fg-dim)" }}>
                     {g.items.length}

@@ -258,11 +258,12 @@ function Card({ m, inbox, existing, open, projects, libraryItems, onToggle, onOp
                     <button
                       type="button"
                       aria-label={`Unlink ${lk}`}
-                      className="opacity-60 hover:opacity-100"
+                      title={`Unlink ${lk}`}
+                      className="min-w-6 min-h-6 inline-flex items-center justify-center p-0.5 rounded opacity-60 hover:opacity-100 focus-visible:opacity-100"
                       disabled={busy}
                       onClick={() => act(() => ipc.memoryUnlinkArtifact(m.slug, lk), { text: `Unlinked ${lk}.` })}
                     >
-                      ×
+                      <Icon name="x" size={12} />
                     </button>
                   </span>
                 );
