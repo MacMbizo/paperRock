@@ -46,14 +46,14 @@
 
 ### Pending decisions for the user
 1. Whether to install the design skill globally (reversible: delete the folder).
-2. Launch decisions in docs/LAUNCH-PLAN.md §11.6: licence (recommended MIT), final name "paperRock" (needs trademark/availability check), who/what GitHub account publishes and whether the user's name appears, lead audience (recommended: heavy Claude Code/Cursor users tired of repeating themselves).
+2. Launch decisions in docs/LAUNCH-PLAN.md §11.6. **Licence is decided: proprietary, All Rights Reserved** (`LICENSE`, `package.json` "UNLICENSED"; user, 2026-11-30). The plan's open-source assumptions (public repo, MIT, SignPath open-source signing, "free and open" copy) no longer hold; revisit them with the user before launch work. Still open: final name "paperRock" (needs trademark/availability check), who/what GitHub account publishes and whether the user's name appears, lead audience (recommended: heavy Claude Code/Cursor users tired of repeating themselves).
 3. Whether to build the Skill Checker + provenance feature (docs/LAUNCH-PLAN.md §11.8). The user said it is a *separate conversation* from the launch work.
 
 ### Suggested next steps (in the order I would do them)
 1. **User to verify the 2026-11-30 work in the rebuilt `target-pkg` exe:** rescan `C:\Prj\agent-skills` opens on ~16 new ("Needs attention"); bulk delete + Undo; "Select all from source…"; Inbox batch approve/reject + Undo; collection table by keyboard.
 2. Refresh the installed copy (`npm run package`, user runs the installer) so the Start-menu app matches; check the ⚙ Agent memory checklist finds the bundled `paperrock-mcp.exe`.
 3. Launch work (docs/LAUNCH-PLAN.md): draft `site/` (static, GitHub Pages) + rewrite `README.md` with the copy in docs/LAUNCH-PLAN.md §11.4; capture a 60-second demo and screenshots together with the user; repo cleanup (remove personal paths, add LICENSE, `.github/workflows` release build, SHA256 checksums, exclude `ui-ux-pro-max-skill/`).
-4. Finish the design pass: remaining emoji used as controls (the ✨ button text in AiPanel, ⧉ and × in TabBar), 44px touch targets, layouts below ~768px, font choice, a first-run walkthrough that reuses the memory checklist.
+4. Finish the design pass. Done 2026-11-30 (`54c888b`): emoji controls replaced with SVG icons (pin, not a star: the user dislikes generic star icons; `merge` for synthesized), 24px minimum hit areas (WCAG 2.5.8; 44px is a mobile target and too bulky for this desktop UI). Left: layouts below ~768px, font choice (show the user options first), a first-run walkthrough that reuses the memory checklist.
 5. Revisit the Growth analysis rule only after the vault has real lessons (idea: allow single-note *strengths*).
 6. Ideas not built: contradiction detection (needs a model), merge-duplicates action, per-client MCP access scopes, macOS/Linux builds in CI, code signing (SignPath Foundation is free for open source), per-project skill sync into a project's `.claude/`.
 
