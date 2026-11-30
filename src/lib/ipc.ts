@@ -533,3 +533,51 @@ export const skillsSynthesize = () => invoke<SynthesizeResult>("skills_synthesiz
 export const skillsScanSource = (source: string) => invoke<ImportScanResult>("skills_scan_source", { source });
 export const skillsImportItems = (items: ImportRequestItem[]) => invoke<ImportResult>("skills_import_items", { items });
 export const skillsImportSelected = (keys: string[]) => invoke<ImportResult>("skills_import_selected", { keys });
+
+export interface HubSubItem {
+  name: string;
+  title: string;
+  description: string;
+  rel_path: string;
+  tags: string[];
+}
+
+export type HubKind = "skill" | "reference" | "library" | "tool";
+
+export interface HubResource {
+  slug: string;
+  name: string;
+  kind: HubKind;
+  stack: string;
+  description: string;
+  repo: string;
+  commit: string;
+  install_cmd: string;
+  run_cmd: string;
+  tags: string[];
+  pinned: boolean;
+  cached: boolean;
+  subitems: HubSubItem[];
+  safety_flags: string[];
+  updated: string;
+  body: string;
+}
+
+export interface HubIngestFailure {
+  source: string;
+  reason: string;
+}
+
+export interface HubIngestResult {
+  imported: HubResource[];
+  failed: HubIngestFailure[];
+}
+
+export const hubList = () => invoke<HubResource[]>("hub_list");
+export const hubIngest = (sources: string, defaultStack?: string) =>
+  invoke<HubIngestResult>("hub_ingest", { sources, defaultStack });
+export const hubSave = (resource: HubResource) => invoke<HubResource>("hub_save", { resource });
+export const hubDelete = (slug: string) => invoke<void>("hub_delete", { slug });
+export const hubSync = (slug: string) => invoke<HubResource>("hub_sync", { slug });
+export const hubReadSubitem = (slug: string, item: string) =>
+  invoke<[HubSubItem, string]>("hub_read_subitem", { slug, item });

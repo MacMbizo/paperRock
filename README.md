@@ -104,6 +104,7 @@ Implemented in [`src-tauri/src/mcp.rs`](src-tauri/src/mcp.rs):
 | `memory_forget` | Move an outdated memory to `_trash/` (recoverable). |
 | `list_library` | Filter available vault & workspace skills/agents by `kind`, `query`, or `category` (including `synthesized`). |
 | `get_skill` / `get_agent` | Load full `SKILL.md` / `AGENT.md` instructions, optionally bound to a `task`. |
+| `hub_stacks` / `hub_search` / `hub_get` | Browse Engineering Hub toolboxes (`Design Studio`, etc.), search components/specs, and fetch one tool card or sub-item + personal taste notes. |
 | `list_notes` / `read_note` / `search_notes` / `get_links` / `write_note` | Exposed only when launched with a notes workspace path (and `--allow-write` for `write_note`). |
 
 Also exposes MCP **Prompts** (`memory-briefing`, `save-lessons`, `skill-<name>`, `agent-<name>`) and **Resources** (`paperrock://memory/briefing`, `paperrock://skills/<name>`, `paperrock://agents/<name>`).

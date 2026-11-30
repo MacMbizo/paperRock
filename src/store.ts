@@ -12,7 +12,7 @@ import { dailyNotePath, dailyNoteTemplate } from "./lib/daily";
 import type { PaletteMode } from "./lib/commands";
 import { clampSidebarWidth, clampSplitRatio, loadLayout, saveLayout } from "./lib/layout";
 
-export type MemoryTab = "inbox" | "changes" | "decisions" | "all" | "skills" | "projects" | "growth" | "health" | "activity";
+export type MemoryTab = "inbox" | "changes" | "decisions" | "all" | "skills" | "hub" | "projects" | "growth" | "health" | "activity";
 
 export interface ToastItem {
   id: number;

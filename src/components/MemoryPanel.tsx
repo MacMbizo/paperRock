@@ -8,6 +8,7 @@ import { useStore, type MemoryTab } from "../store";
 import { Icon, IconButton } from "./icons";
 import { ActivityView } from "./ActivityView";
 import { BriefingPreview } from "./BriefingPreview";
+import { HubView } from "./HubView";
 import { MemoryForm } from "./MemoryForm";
 import { ProjectsView } from "./ProjectsView";
 import { GrowthView } from "./GrowthView";
@@ -52,7 +53,7 @@ function ScopePicker({ value, onChange, projects }: { value: string; onChange: (
 }
 
 /** One memory or proposal: a readable summary row (with quick decisions for proposals) that expands into an editor. */
-function Card({ m, inbox, existing, open, projects, libraryItems, onToggle, onOpenSkill, onDone, onError, selected, onSelect }: {
+function Card({ m, inbox, existing, open, projects, libraryItems, hubItems, onToggle, onOpenSkill, onOpenHub, onDone, onError, selected, onSelect }: {
   m: ipc.Memory;
   inbox: boolean;
   /** Inbox only: ticked for a batch approve/reject */
@@ -62,8 +63,10 @@ function Card({ m, inbox, existing, open, projects, libraryItems, onToggle, onOp
   open: boolean;
   projects: string[];
   libraryItems: ipc.LibraryItem[];
+  hubItems: ipc.HubResource[];
   onToggle: () => void;
   onOpenSkill: (name: string) => void;
+  onOpenHub: (slug: string) => void;
   onDone: (toast?: Toast) => void;
   onError: (e: string) => void;
 }) {
@@ -93,11 +96,17 @@ function Card({ m, inbox, existing, open, projects, libraryItems, onToggle, onOp
     );
   const reject = () => act(() => ipc.memoryReject(m.slug), { text: `Rejected "${title}".`, undo: () => ipc.memoryUnreject(m.slug) });
   const panelId = `mem-${inbox ? "i" : "s"}-${m.slug}`;
-  const skillLinks = m.linked.filter((l) => l.startsWith("skill:") || l.startsWith("agent:"));
-  const availableToLink = libraryItems.filter((item) => {
-    const k = `${kindSingular(item.kind)}:${item.name}`;
-    return !m.linked.includes(k);
-  });
+  const skillLinks = m.linked.filter(
+    (l) => l.startsWith("skill:") || l.startsWith("agent:") || l.startsWith("command:") || l.startsWith("hub:"),
+  );
+  const availableToLink = [
+    ...libraryItems
+      .map((item) => ({ val: `${kindSingular(item.kind)}:${item.name}`, desc: item.description }))
+      .filter((x) => !m.linked.includes(x.val)),
+    ...hubItems
+      .map((h) => ({ val: `hub:${h.slug}`, desc: `${h.stack}: ${h.description}` }))
+      .filter((x) => !m.linked.includes(x.val)),
+  ];
 
   return (
     <div className="ui-card mb-2.5" style={{ borderLeft: m.surface === "always" ? "3px solid var(--accent)" : undefined }}>
@@ -122,7 +131,8 @@ function Card({ m, inbox, existing, open, projects, libraryItems, onToggle, onOp
               </span>
             )}
             {skillLinks.map((lk) => {
-              const skillName = lk.slice(lk.indexOf(":") + 1);
+              const targetName = lk.slice(lk.indexOf(":") + 1);
+              const openTarget = () => (lk.startsWith("hub:") ? onOpenHub(targetName) : onOpenSkill(targetName));
               return (
                 <span
                   key={lk}
@@ -132,13 +142,13 @@ function Card({ m, inbox, existing, open, projects, libraryItems, onToggle, onOp
                   style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onOpenSkill(skillName);
+                    openTarget();
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
                       e.stopPropagation();
-                      onOpenSkill(skillName);
+                      openTarget();
                     }
                   }}
                 >
@@ -243,16 +253,21 @@ function Card({ m, inbox, existing, open, projects, libraryItems, onToggle, onOp
           </div>
           {!inbox && (skillLinks.length > 0 || availableToLink.length > 0) && (
             <div className="flex flex-wrap items-center gap-1.5 mt-2 text-xs">
-              <span style={dim}>Linked skills:</span>
+              <span style={dim}>Linked skills &amp; hub tools:</span>
               {skillLinks.map((lk) => {
-                const skillName = lk.slice(lk.indexOf(":") + 1);
+                const targetName = lk.slice(lk.indexOf(":") + 1);
                 return (
                   <span
                     key={lk}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded border"
                     style={{ ...border, background: "var(--bg-side)" }}
                   >
-                    <button type="button" className="font-mono hover:underline" style={{ color: "var(--accent)" }} onClick={() => onOpenSkill(skillName)}>
+                    <button
+                      type="button"
+                      className="font-mono hover:underline"
+                      style={{ color: "var(--accent)" }}
+                      onClick={() => (lk.startsWith("hub:") ? onOpenHub(targetName) : onOpenSkill(targetName))}
+                    >
                       {lk}
                     </button>
                     <button
@@ -272,7 +287,7 @@ function Card({ m, inbox, existing, open, projects, libraryItems, onToggle, onOp
                 <select
                   className="bg-transparent border rounded px-1.5 py-0.5 text-xs"
                   style={border}
-                  aria-label="Link skill or agent"
+                  aria-label="Link skill, agent, or hub tool"
                   value=""
                   disabled={busy}
                   onChange={(e) => {
@@ -281,11 +296,10 @@ function Card({ m, inbox, existing, open, projects, libraryItems, onToggle, onOp
                     void act(() => ipc.memoryLinkArtifact(m.slug, target, false), { text: `Linked ${target}.` });
                   }}
                 >
-                  <option value="">+ Link skill or agent…</option>
-                  {availableToLink.map((item) => {
-                    const val = `${kindSingular(item.kind)}:${item.name}`;
-                    return <option key={val} value={val}>{val} — {item.description}</option>;
-                  })}
+                  <option value="">+ Link skill or hub tool…</option>
+                  {availableToLink.map((x) => (
+                    <option key={x.val} value={x.val}>{x.val} — {x.desc}</option>
+                  ))}
                 </select>
               )}
             </div>
@@ -336,7 +350,9 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
   const [digest, setDigest] = useState<ipc.MemoryDigest | null>(null);
   const [healthData, setHealthData] = useState<ipc.MemoryHealth | null>(null);
   const [libraryItems, setLibraryItems] = useState<ipc.LibraryItem[]>([]);
+  const [hubItems, setHubItems] = useState<ipc.HubResource[]>([]);
   const [focusSkill, setFocusSkill] = useState<string | null>(null);
+  const [focusHub, setFocusHub] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [openKeyState, setOpenKeyState] = useState<{ forFocus: string | null; key: string | null } | null>(null);
   const [query, setQuery] = useState("");
@@ -350,16 +366,18 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
 
   const load = useCallback(async () => {
     try {
-      const [l, d, lib, h] = await Promise.all([
+      const [l, d, lib, h, hub] = await Promise.all([
         ipc.memoryList(),
         ipc.memoryDigest(),
         ipc.vaultLibraryList().catch(() => [] as ipc.LibraryItem[]),
         ipc.memoryHealth().catch(() => null),
+        ipc.hubList().catch(() => [] as ipc.HubResource[]),
       ]);
       setListing(l);
       setDigest(d);
       setLibraryItems(lib);
       setHealthData(h);
+      setHubItems(hub);
     } catch (e) {
       setErr(friendlyError(e));
     }
@@ -373,13 +391,15 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
       ipc.memoryDigest(),
       ipc.vaultLibraryList().catch(() => [] as ipc.LibraryItem[]),
       ipc.memoryHealth().catch(() => null),
+      ipc.hubList().catch(() => [] as ipc.HubResource[]),
     ])
-      .then(([l, d, lib, h]) => {
+      .then(([l, d, lib, h, hub]) => {
         if (!live) return;
         setListing(l);
         setDigest(d);
         setLibraryItems(lib);
         setHealthData(h);
+        setHubItems(hub);
       })
       .catch((e) => live && setErr(friendlyError(e)));
     return () => {
@@ -482,11 +502,17 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
         existing={existing}
         projects={projects}
         libraryItems={libraryItems}
+        hubItems={hubItems}
         open={openKey === key}
         onToggle={() => setOpenKey(openKey === key ? null : key)}
         onOpenSkill={(name) => {
           setFocusSkill(name);
           setMemoryTab("skills");
+          setOpenKeyState({ forFocus: null, key: null });
+        }}
+        onOpenHub={(slug) => {
+          setFocusHub(slug);
+          setMemoryTab("hub");
           setOpenKeyState({ forFocus: null, key: null });
         }}
         onDone={(t) => { setErr(""); setOpenKey(null); showToast(t); void load(); }}
@@ -569,6 +595,7 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
             {tabBtn("decisions", "Decisions", decisions.length)}
             {tabBtn("all", "All", listing.saved.length)}
             {tabBtn("skills", "Skills")}
+            {tabBtn("hub", "Hub", hubItems.length || undefined)}
             {tabBtn("projects", "Projects")}
             {tabBtn("health", "Health", healthData?.conflicts.length)}
             {tabBtn("growth", "Growth", (digest?.growth_due ? 1 : 0) + (digest?.focus_due ?? 0))}
@@ -741,6 +768,21 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
                 setOpenKeyState({ forFocus: null, key: `s:${slug}` });
               }}
               onMemoriesChanged={() => void load()}
+              onToast={showToast}
+            />
+          )}
+
+          {tab === "hub" && (
+            <HubView
+              savedMemories={listing.saved}
+              focusSlug={focusHub}
+              onOpenMemory={(slug) => {
+                setFocusHub(null);
+                setMemoryTab("all");
+                setQuery("");
+                setOpenKeyState({ forFocus: null, key: `s:${slug}` });
+              }}
+              onChanged={() => void load()}
               onToast={showToast}
             />
           )}

@@ -13,6 +13,7 @@ mod claude_setup;
 mod embed;
 mod git;
 mod growth;
+pub mod hub;
 pub mod ide_setup;
 pub mod mcp;
 mod memory;
@@ -1433,6 +1434,50 @@ fn memory_supersede(app: tauri::AppHandle, keep_slug: String, replace_slug: Stri
 }
 
 #[tauri::command]
+fn hub_list(app: tauri::AppHandle) -> Result<Vec<hub::HubResource>, String> {
+    match saved_vault(&app).filter(|v| v.join("_vault.yaml").is_file()) {
+        Some(v) => Ok(hub::scan(&v)),
+        None => Ok(vec![]),
+    }
+}
+
+#[tauri::command]
+async fn hub_ingest(
+    app: tauri::AppHandle,
+    sources: String,
+    default_stack: Option<String>,
+) -> Result<hub::HubIngestResult, String> {
+    let vault = vault_of(&app)?;
+    let stack = default_stack.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || hub::ingest_sources(&vault, &sources, &stack))
+        .await
+        .map_err(|e| format!("hub ingest failed: {e}"))
+}
+
+#[tauri::command]
+fn hub_save(app: tauri::AppHandle, resource: hub::HubResource) -> Result<hub::HubResource, String> {
+    hub::save_resource(&vault_of(&app)?, resource)
+}
+
+#[tauri::command]
+fn hub_delete(app: tauri::AppHandle, slug: String) -> Result<(), String> {
+    hub::delete_resource(&vault_of(&app)?, &slug)
+}
+
+#[tauri::command]
+async fn hub_sync(app: tauri::AppHandle, slug: String) -> Result<hub::HubResource, String> {
+    let vault = vault_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || hub::sync_resource(&vault, &slug))
+        .await
+        .map_err(|e| format!("hub sync failed: {e}"))?
+}
+
+#[tauri::command]
+fn hub_read_subitem(app: tauri::AppHandle, slug: String, item: String) -> Result<(hub::SubItem, String), String> {
+    hub::read_subitem(&vault_of(&app)?, &slug, &item)
+}
+
+#[tauri::command]
 fn memory_health(app: tauri::AppHandle) -> Result<memory::Health, String> {
     Ok(memory::health(&vault_of(&app)?))
 }
@@ -1932,6 +1977,12 @@ pub fn run() {
             memory_briefing_preview,
             memory_vault_history,
             memory_supersede,
+            hub_list,
+            hub_ingest,
+            hub_save,
+            hub_delete,
+            hub_sync,
+            hub_read_subitem,
             memory_health,
             memory_create,
             claude_mcp_status,

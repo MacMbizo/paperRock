@@ -868,7 +868,7 @@ const STATS_FILE: &str = "_stats.json";
 pub fn ensure_gitignore(vault: &Path) {
     let p = vault.join(".gitignore");
     let have = fs::read_to_string(&p).unwrap_or_default();
-    let want = ["_stats.json", "_embeddings.json", "_nudges.json", "*.tmp"];
+    let want = ["_stats.json", "_embeddings.json", "_nudges.json", "_cache/", "*.tmp"];
     let missing: Vec<&str> = want.iter().copied().filter(|w| !have.lines().any(|l| l.trim() == *w)).collect();
     if !missing.is_empty() {
         let mut out = have;

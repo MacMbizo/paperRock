@@ -76,11 +76,30 @@ fn memory_tool_defs() -> Vec<Value> {
     ]
 }
 
+fn hub_tool_defs() -> Vec<Value> {
+    vec![
+        json!({"name": "hub_stacks", "description": "List the user's Engineering Hub toolboxes/stacks (e.g. Design Studio, 3D & Motion, Backend & APIs) with resource and sub-item counts. Call on demand instead of guessing external repos.",
+            "inputSchema": {"type": "object", "properties": {}}}),
+        json!({"name": "hub_search", "description": "Search the user's Engineering Hub across registered skill packs, DESIGN.md reference specs, component/motion libraries, and CLI tools (plus all indexed sub-items). Filter optionally by `stack` or `kind`.",
+            "inputSchema": {"type": "object", "properties": {
+                "query": {"type": "string", "description": "Search keywords (e.g. \"card animation\", \"linear\", \"tailwind\")"},
+                "stack": {"type": "string", "description": "Optional stack name filter (e.g. \"Design Studio\")"},
+                "kind": {"type": "string", "enum": ["skill", "reference", "library", "tool"]}
+            }}}),
+        json!({"name": "hub_get", "description": "Load a specific Engineering Hub resource card (install/run commands, local cache path, indexed sub-items) OR pass `item` to read only one specific sub-item (e.g. one DESIGN.md or one component file), always accompanied by the user's linked personal taste notes.",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "string", "description": "Resource slug (e.g. \"react-bits\", \"awesome-design-md\")"},
+                "item": {"type": "string", "description": "Optional sub-item name or title for surgical single-file fetch"}
+            }, "required": ["id"]}}),
+    ]
+}
+
 fn tool_defs(ctx: &Ctx) -> Value {
     let allow_write = ctx.allow_write;
     let mut tools = vec![];
     if ctx.vault.is_some() {
         tools.extend(memory_tool_defs());
+        tools.extend(hub_tool_defs());
     }
     if ctx.vault.is_some() || ctx.has_workspace {
         tools.push(json!({"name": "list_library", "description": "Search the shared library of skills, agents and slash commands (name and when to use). Check this when a task might match a reusable skill, agent or command, then call get_skill, get_agent or get_command.",
@@ -269,6 +288,21 @@ pub fn preview_briefing(
             out.push_str(&block);
         }
     }
+    let hub_stacks = crate::hub::stacks(vault);
+    if !hub_stacks.is_empty() {
+        let parts: Vec<String> = hub_stacks
+            .iter()
+            .take(5)
+            .map(|s| format!("{} ({} resources, {} items)", s.name, s.count, s.subitem_count))
+            .collect();
+        let line = format!(
+            "\n- Engineering Hub stacks: {} — call `hub_search(query, stack)` or `hub_get(id, item)` on demand.\n",
+            parts.join(", ")
+        );
+        if out.len() + line.len() <= 6500 {
+            out.push_str(&line);
+        }
+    }
     out
 }
 
@@ -381,13 +415,133 @@ fn memory_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<Stri
     }
 }
 
+fn personal_taste_overlay(vault: &Path, ctx: &Ctx, res: &crate::hub::HubResource) -> String {
+    let link_key = format!("hub:{}", res.slug).to_lowercase();
+    let slug_lower = res.slug.to_lowercase();
+    let t = memory::today();
+    let notes: Vec<memory::Memory> = memory::scan(vault)
+        .into_iter()
+        .filter(|m| memory::live(m, &t) && memory::visible_to(m, ctx.local_client))
+        .filter(|m| {
+            m.linked.iter().any(|lk| lk.eq_ignore_ascii_case(&link_key))
+                || m.tags.iter().any(|tg| tg.trim().eq_ignore_ascii_case(&slug_lower))
+        })
+        .collect();
+    if notes.is_empty() {
+        return String::new();
+    }
+    let mut s = format!("## Your personal notes & rules for {}\n", res.name);
+    for m in notes.iter().take(6) {
+        s.push_str(&format!("- [{}] **{}**: {}", m.mtype, m.name, m.description));
+        if !m.body.trim().is_empty() {
+            s.push_str(&format!(" — {}", memory::clip(&m.body.replace('\n', " "), 240)));
+        }
+        s.push('\n');
+    }
+    s.push('\n');
+    s
+}
+
+fn hub_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<String, String> {
+    match name {
+        "hub_stacks" => {
+            let st = crate::hub::stacks(vault);
+            if st.is_empty() {
+                return Ok("(the Engineering Hub is empty — add repos or tools in the paperRock Hub tab)".into());
+            }
+            let mut lines = vec![String::from("## Engineering Hub Stacks\nCall `hub_search(query, stack)` or `hub_get(id, item)` on demand:")];
+            for s in st {
+                lines.push(format!(
+                    "- **{}**: {} resource(s), {} indexed sub-item(s) [{}]",
+                    s.name,
+                    s.count,
+                    s.subitem_count,
+                    s.kinds.join(", ")
+                ));
+            }
+            Ok(lines.join("\n"))
+        }
+        "hub_search" => {
+            let query = opt(args, "query").unwrap_or("");
+            let stack = opt(args, "stack");
+            let kind = opt(args, "kind");
+            let hits = crate::hub::search(vault, query, stack, kind, 20);
+            if hits.is_empty() {
+                return Ok("(no matching hub resources or sub-items)".into());
+            }
+            let lines: Vec<String> = hits
+                .into_iter()
+                .map(|h| match h.matched_subitem {
+                    Some(sub) => format!(
+                        "- [{}] `{}` / `{}` ({}) — {} -> `hub_get(\"{}\", \"{}\")`",
+                        h.kind, h.resource_slug, sub.name, h.stack, memory::clip(&h.description, 120), h.resource_slug, sub.name
+                    ),
+                    None => format!(
+                        "- [{}] `{}` ({}) — {} -> `hub_get(\"{}\")`",
+                        h.kind, h.resource_slug, h.stack, memory::clip(&h.description, 120), h.resource_slug
+                    ),
+                })
+                .collect();
+            Ok(lines.join("\n"))
+        }
+        "hub_get" => {
+            let id = arg(args, "id")?;
+            let items = crate::hub::scan(vault);
+            let res = items
+                .iter()
+                .find(|r| r.slug.eq_ignore_ascii_case(id) || r.name.eq_ignore_ascii_case(id))
+                .ok_or_else(|| format!("no hub resource matching \"{id}\""))?;
+            let overlay = personal_taste_overlay(vault, ctx, res);
+            if let Some(sub_q) = opt(args, "item") {
+                let (sub, content) = crate::hub::read_subitem(vault, &res.slug, sub_q)?;
+                return Ok(format!(
+                    "{overlay}# {} / {} (`{}`)\nFile: `{}`\n\n{}",
+                    res.name, sub.title, sub.name, sub.rel_path, content
+                ));
+            }
+
+            let mut out = format!("{overlay}# {} (`{}` · {} · {})\n{}\n", res.name, res.slug, res.kind, res.stack, res.description);
+            if !res.repo.is_empty() {
+                out.push_str(&format!("\nRepo: {}", res.repo));
+                if !res.commit.is_empty() {
+                    out.push_str(&format!(" ({})", res.commit));
+                }
+            }
+            if !res.install_cmd.is_empty() {
+                out.push_str(&format!("\nInstall: `{}`", res.install_cmd));
+            }
+            if !res.run_cmd.is_empty() {
+                out.push_str(&format!("\nRun: `{}`", res.run_cmd));
+            }
+            if res.cached {
+                out.push_str(&format!("\nLocal cache: `_cache/repos/{}`", res.slug));
+            }
+            if !res.body.is_empty() {
+                out.push_str(&format!("\n\n{}", res.body));
+            }
+            if !res.subitems.is_empty() {
+                out.push_str(&format!("\n\n## Indexed sub-items ({})\nFetch one surgically with `hub_get(\"{}\", \"<item>\")`:\n", res.subitems.len(), res.slug));
+                for sub in res.subitems.iter().take(25) {
+                    out.push_str(&format!("- `{}` — {}\n", sub.name, memory::clip(&sub.title, 80)));
+                }
+                if res.subitems.len() > 25 {
+                    out.push_str(&format!("... ({} more; call `hub_search(query=\"...\", stack=\"{}\")`)\n", res.subitems.len() - 25, res.stack));
+                }
+            }
+            Ok(out)
+        }
+        _ => Err(format!("unknown hub tool `{name}`")),
+    }
+}
+
 fn instructions(ctx: &Ctx) -> String {
     let mut s = String::new();
     if ctx.vault.is_some() {
         s.push_str("paperRock keeps the user's central memory and skills bank: decisions, preferences, corrections, lessons, project context, and reusable skills/agents. \
             Automatically at session start call memory_briefing (pass the project name) and follow it; before architectural or UI choices, call memory_recall. \
             When the user corrects you, states a preference, makes a decision, or you learn something durable, call memory_remember (explicit=true only if they asked you to remember it), or use save-lessons when asked to capture lessons. Never store secrets. \
-            Primary (pinned ★) and memory-synthesized (✦) skills in the briefing/prompts list are ready by default via get_skill/get_agent; all other library skills, agents and slash commands stay on demand — search them with list_library(query, category, kind) when a task or user request asks for specialized skills (for example data analysis or security), and load them with get_skill, get_agent or get_command. ");
+            Primary (pinned ★) and memory-synthesized (✦) skills in the briefing/prompts list are ready by default via get_skill/get_agent; all other library skills, agents and slash commands stay on demand — search them with list_library(query, category, kind) when a task or user request asks for specialized skills (for example data analysis or security), and load them with get_skill, get_agent or get_command. \
+            For external design systems, component/motion libraries, or CLI tools, check `hub_stacks`, search with `hub_search`, and pull a single resource card or sub-item via `hub_get` on demand. ");
     }
     if ctx.has_workspace {
         s.push_str("paperRock also exposes the user's markdown notes workspace via search_notes and read_note");
@@ -404,6 +558,12 @@ pub fn call_tool(ctx: &Ctx, name: &str, args: &Value) -> Value {
         if name.starts_with("memory_") {
             return match &ctx.vault {
                 Some(v) => memory_call(v, ctx, name, args),
+                None => Err("no memory vault is connected (start the server with --vault)".into()),
+            };
+        }
+        if name.starts_with("hub_") {
+            return match &ctx.vault {
+                Some(v) => hub_call(v, ctx, name, args),
                 None => Err("no memory vault is connected (start the server with --vault)".into()),
             };
         }
@@ -1520,5 +1680,84 @@ mod tests {
         assert!(got_r["result"]["contents"][0]["text"].as_str().unwrap().contains("Follow steps."));
 
         let _ = fs::remove_dir_all(vault.parent().unwrap());
+    }
+
+    #[test]
+    fn hub_mcp_tools_search_fetch_subitems_and_attach_personal_taste_overlay() {
+        let mut c = with_vault("hub-mcp", "auto", false);
+        c.has_workspace = false;
+        let vault = c.vault.clone().unwrap();
+
+        let lib_dir = c.root.join("react-bits");
+        fs::create_dir_all(lib_dir.join("src/components")).unwrap();
+        fs::write(lib_dir.join("package.json"), r#"{"name":"react-bits","description":"Animated React UI components","keywords":["react","components"]}"#).unwrap();
+        fs::write(lib_dir.join("README.md"), "# React Bits\n\nCopy-paste React components.\n\n```bash\nnpx jsrepo add react-bits\n```\n").unwrap();
+        fs::write(lib_dir.join("src/components/Dock.tsx"), "export const Dock = () => null;").unwrap();
+        fs::write(lib_dir.join("src/components/SpotlightCard.tsx"), "export const SpotlightCard = () => null;").unwrap();
+        fs::write(lib_dir.join("src/components/SplitText.tsx"), "export const SplitText = () => null;").unwrap();
+
+        let ingest = crate::hub::ingest_sources(&vault, &lib_dir.to_string_lossy(), "Design Studio");
+        assert_eq!(ingest.imported.len(), 1);
+
+        // Save one shareable taste rule and one local-only taste rule linked to `hub:react-bits`
+        memory::remember(
+            &vault,
+            memory::Req {
+                name: "Motion restraint".into(),
+                description: "Keep animations subtle and respect reduced motion".into(),
+                body: "Prefer 200ms ease-out transitions.".into(),
+                mtype: "preference".into(),
+                linked: vec!["hub:react-bits".into()],
+                share: Some("any".into()),
+                explicit: true,
+                origin: "user".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        memory::remember(
+            &vault,
+            memory::Req {
+                name: "Private secret rule".into(),
+                description: "Local client note for react-bits".into(),
+                body: "Internal experimental preference.".into(),
+                mtype: "preference".into(),
+                linked: vec!["hub:react-bits".into()],
+                share: Some("local-only".into()),
+                explicit: true,
+                origin: "user".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let tools = rpc(&c, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+        let tnames: Vec<&str> = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(tnames.contains(&"hub_stacks") && tnames.contains(&"hub_search") && tnames.contains(&"hub_get"));
+
+        let briefing = tool_text_of(&c, "memory_briefing", json!({}));
+        assert!(briefing.contains("Engineering Hub stacks: Design Studio (1 resources, 3 items)"));
+
+        let stacks_out = tool_text_of(&c, "hub_stacks", json!({}));
+        assert!(stacks_out.contains("**Design Studio**: 1 resource(s), 3 indexed sub-item(s)"));
+
+        let search_out = tool_text_of(&c, "hub_search", json!({"query": "spotlight", "stack": "Design Studio"}));
+        assert!(search_out.contains("`react-bits` / `spotlightcard`"));
+
+        let card = tool_text_of(&c, "hub_get", json!({"id": "react-bits"}));
+        assert!(card.contains("Keep animations subtle"));
+        assert!(!card.contains("Local client note for react-bits"), "cloud client must not see local-only taste notes");
+        assert!(card.contains("Indexed sub-items (3)") && card.contains("spotlightcard"));
+
+        let sub = tool_text_of(&c, "hub_get", json!({"id": "react-bits", "item": "spotlight"}));
+        assert!(sub.contains("Keep animations subtle"));
+        assert!(sub.contains("export const SpotlightCard"));
+
+        let _ = fs::remove_dir_all(&c.root);
     }
 }
