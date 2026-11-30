@@ -8,7 +8,10 @@ import {
   DEFAULT_CATEGORIES,
   categoryCounts,
   groupSkillsByCategory,
+  kindLabel,
+  kindSingular,
   matchesSkillQuery,
+  mcpCallFor,
   sortSkills,
   synthesizedGrowthStats,
   type SkillSort,
@@ -21,7 +24,7 @@ const primary = "px-3 py-1 rounded text-on-accent text-sm";
 const secondary = "px-3 py-1 rounded border text-sm";
 
 type Toast = { text: string; undo?: () => Promise<void> };
-type KindFilter = "all" | "skills" | "agents";
+type KindFilter = "all" | ipc.LibraryKind;
 
 function slugHint(name: string): boolean {
   return /^[a-z0-9][a-z0-9-]*$/.test(name.trim());
@@ -190,6 +193,8 @@ function SkillCard({
   const [tagText, setTagText] = useState(item.tags.join(", "));
   const [toolsText, setToolsText] = useState(item.tools.join(", "));
   const [model, setModel] = useState(item.model);
+  const [argHint, setArgHint] = useState(item.argument_hint ?? "");
+  const hasTools = item.kind !== "skills";
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -202,8 +207,8 @@ function SkillCard({
           ? "user"
           : item.origin || "user"
       : item.origin || "user";
-  const mcpCall = item.kind === "skills" ? `get_skill("${item.name}")` : `get_agent("${item.name}")`;
-  const linkKey = `${item.kind === "skills" ? "skill" : "agent"}:${item.name}`.toLowerCase();
+  const mcpCall = mcpCallFor(item);
+  const linkKey = `${kindSingular(item.kind)}:${item.name}`.toLowerCase();
   const linkedMems = savedMemories.filter((m) => m.linked.some((l) => l.toLowerCase() === linkKey));
 
   const copyMcp = async (e: React.MouseEvent) => {
@@ -267,8 +272,9 @@ function SkillCard({
         description,
         body,
         tags: parseTags(tagText),
-        tools: item.kind === "agents" ? parseTags(toolsText) : [],
-        model: item.kind === "agents" ? model : "",
+        tools: hasTools ? parseTags(toolsText) : [],
+        model: hasTools ? model : "",
+        argument_hint: item.kind === "commands" ? argHint.trim() : undefined,
         origin: resolvedOrigin,
         source_repo: item.source_repo,
         source_commit: item.source_commit,
@@ -278,7 +284,7 @@ function SkillCard({
       onDone(
         targetName !== item.name
           ? `Renamed "${item.name}" to "${targetName}" and saved.`
-          : `Saved ${item.kind === "skills" ? "skill" : "agent"} "${targetName}".`,
+          : `Saved ${kindSingular(item.kind)} "${targetName}".`,
       );
     } catch (err) {
       onError(friendlyError(err));
@@ -302,8 +308,9 @@ function SkillCard({
         description: description.trim() || item.description,
         body: body.trim() || item.body,
         tags: parseTags(tagText),
-        tools: item.kind === "agents" ? parseTags(toolsText) : [],
-        model: item.kind === "agents" ? model : "",
+        tools: hasTools ? parseTags(toolsText) : [],
+        model: hasTools ? model : "",
+        argument_hint: item.kind === "commands" ? argHint.trim() : undefined,
         origin: "user",
         category: category.trim() || item.category,
         pinned: false,
@@ -391,7 +398,7 @@ function SkillCard({
             )}
             <span className="font-medium font-mono text-sm">{item.name}</span>
             <span className="text-[11px] px-1.5 py-0.5 rounded" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
-              {item.kind === "skills" ? "Skill" : "Agent"}
+              {kindLabel(item.kind)}
             </span>
             {item.synthesized && (
               <span
@@ -508,16 +515,23 @@ function SkillCard({
                 <label className="text-xs" style={dim}>Tags (comma separated)
                   <input className={field + " mt-0.5"} style={border} value={tagText} onChange={(e) => setTagText(e.target.value)} />
                 </label>
-                {item.kind === "agents" && (
-                  <label className="text-xs" style={dim}>Preferred tools (comma separated)
+                {hasTools && (
+                  <label className="text-xs" style={dim}>{item.kind === "commands" ? "Allowed tools" : "Preferred tools"} (comma separated)
                     <input className={field + " mt-0.5"} style={border} placeholder="Read, Grep, Glob" value={toolsText} onChange={(e) => setToolsText(e.target.value)} />
                   </label>
                 )}
               </div>
-              {item.kind === "agents" && (
-                <label className="block text-xs" style={dim}>Suggested model (optional)
-                  <input className={field + " mt-0.5"} style={border} placeholder="inherit / pro / flash" value={model} onChange={(e) => setModel(e.target.value)} />
-                </label>
+              {hasTools && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label className="block text-xs" style={dim}>Suggested model (optional)
+                    <input className={field + " mt-0.5"} style={border} placeholder="inherit / pro / flash" value={model} onChange={(e) => setModel(e.target.value)} />
+                  </label>
+                  {item.kind === "commands" && (
+                    <label className="block text-xs" style={dim}>Arguments hint (optional)
+                      <input className={field + " mt-0.5 font-mono"} style={border} placeholder="[path]" value={argHint} onChange={(e) => setArgHint(e.target.value)} />
+                    </label>
+                  )}
+                </div>
               )}
               {linkedMems.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 text-xs pt-0.5">
@@ -610,7 +624,7 @@ export function SkillsView({
   const [viewMode, setViewMode] = useState<"grouped" | "flat">("grouped");
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({ Pinned: true, Synthesized: true });
   const [openKeyState, setOpenKeyState] = useState<{ forFocus: string | null; key: string | null } | null>(null);
-  const [creatingKind, setCreatingKind] = useState<"skills" | "agents" | null>(null);
+  const [creatingKind, setCreatingKind] = useState<ipc.LibraryKind | null>(null);
 
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
@@ -621,6 +635,7 @@ export function SkillsView({
   const [newTags, setNewTags] = useState("");
   const [newTools, setNewTools] = useState("");
   const [newModel, setNewModel] = useState("");
+  const [newArgHint, setNewArgHint] = useState("");
   const [saving, setSaving] = useState(false);
 
   // Bulk management state
@@ -705,7 +720,7 @@ export function SkillsView({
   }, [savedMemories]);
 
   const linkCountOf = useCallback(
-    (item: ipc.LibraryItem) => linkCountMap.get(`${item.kind === "skills" ? "skill" : "agent"}:${item.name}`.toLowerCase()) ?? 0,
+    (item: ipc.LibraryItem) => linkCountMap.get(`${kindSingular(item.kind)}:${item.name}`.toLowerCase()) ?? 0,
     [linkCountMap],
   );
 
@@ -868,7 +883,7 @@ export function SkillsView({
     }
   };
 
-  const startCreate = (kind: "skills" | "agents") => {
+  const startCreate = (kind: ipc.LibraryKind) => {
     setCreatingKind(kind);
     setSynthOpen(false);
     setImportOpen(false);
@@ -885,6 +900,7 @@ export function SkillsView({
     setNewTags("");
     setNewTools("");
     setNewModel("");
+    setNewArgHint("");
     setErr("");
   };
 
@@ -916,14 +932,15 @@ export function SkillsView({
         description: newDesc,
         body: newBody,
         tags: parseTags(newTags),
-        tools: creatingKind === "agents" ? parseTags(newTools) : [],
-        model: creatingKind === "agents" ? newModel : "",
+        tools: creatingKind !== "skills" ? parseTags(newTools) : [],
+        model: creatingKind !== "skills" ? newModel : "",
+        argument_hint: creatingKind === "commands" ? newArgHint.trim() : undefined,
         origin: creatingKind === "skills" && newSynthesized ? "synthesized" : "user",
         category: newCategory.trim(),
         pinned: newPinned,
       });
       setCreatingKind(null);
-      onToast({ text: `Saved ${creatingKind === "skills" ? "skill" : "agent"} "${clean}" to your vault.` });
+      onToast({ text: `Saved ${kindSingular(creatingKind)} "${clean}" to your vault.` });
       await load();
       setOpenKey(`${creatingKind}:${clean}`);
     } catch (e) {
@@ -1047,7 +1064,7 @@ export function SkillsView({
 
       <div className="flex flex-wrap items-center gap-2 mb-2.5">
         <div className="flex items-center gap-1 text-xs">
-          {(["all", "skills", "agents"] as const).map((k) => (
+          {(["all", "skills", "agents", "commands"] as const).map((k) => (
             <button
               key={k}
               type="button"
@@ -1059,15 +1076,15 @@ export function SkillsView({
               }}
               onClick={() => setKindFilter(k)}
             >
-              {k === "all" ? `All (${items.length})` : k === "skills" ? `Skills (${items.filter((i) => i.kind === "skills").length})` : `Agents (${items.filter((i) => i.kind === "agents").length})`}
+              {k === "all" ? `All (${items.length})` : `${kindLabel(k)}s (${items.filter((i) => i.kind === k).length})`}
             </button>
           ))}
         </div>
         <input
           className={field + " !w-auto flex-1 min-w-[10rem]"}
           style={border}
-          aria-label="Search skills and agents"
-          placeholder="Search skills, categories, tags…"
+          aria-label="Search skills, agents and commands"
+          placeholder="Search skills, agents, commands, categories, tags…"
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -1119,10 +1136,11 @@ export function SkillsView({
             setCreatingKind(null);
           }}
         >
-          Import from repo
+          Import from repo or folder
         </button>
         <button type="button" className={secondary + " text-xs !py-1"} style={border} onClick={() => startCreate("skills")}>+ New skill</button>
         <button type="button" className={secondary + " text-xs !py-1"} style={border} onClick={() => startCreate("agents")}>+ New agent</button>
+        <button type="button" className={secondary + " text-xs !py-1"} style={border} onClick={() => startCreate("commands")}>+ New command</button>
         <button
           type="button"
           className={secondary + " text-xs !py-1 ml-auto"}
@@ -1352,7 +1370,7 @@ export function SkillsView({
       {importOpen && (
         <div className="ui-card p-3.5 mb-3 space-y-3" style={{ background: "var(--bg-side)" }}>
           <div className="flex items-center gap-2">
-            <div className="font-semibold text-sm">Import Skills &amp; Agents from Git Repo or Folder</div>
+            <div className="font-semibold text-sm">Import Skills, Agents &amp; Commands from Git Repo or Folder</div>
             <button type="button" className="ml-auto text-xs underline" style={dim} onClick={() => setImportOpen(false)}>Close</button>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -1368,7 +1386,7 @@ export function SkillsView({
               className={secondary}
               style={border}
               onClick={async () => {
-                const dir = await openDialog({ directory: true, title: "Choose folder containing SKILL.md files" });
+                const dir = await openDialog({ directory: true, title: "Choose a folder with skills, agents or commands" });
                 if (typeof dir === "string" && dir) {
                   setImportSource(dir);
                   void runScanSource(dir);
@@ -1425,7 +1443,9 @@ export function SkillsView({
                 )}
 
                 {scanResult.items.length === 0 ? (
-                  <p className="text-xs" style={dim}>No <code>SKILL.md</code>, <code>AGENT.md</code>, or skill collections found in that source.</p>
+                  <p className="text-xs" style={dim}>
+                    No <code>SKILL.md</code> packages, agent files in an <code>agents/</code> folder, command files in a <code>commands/</code> folder, or skill collections found in that source.
+                  </p>
                 ) : (
                   <>
                     <div
@@ -1499,7 +1519,7 @@ export function SkillsView({
                                 <span className="flex items-center gap-1.5 flex-wrap">
                                   <span className="font-mono font-semibold text-sm">{cand.name}</span>
                                   <span className="px-1.5 py-0.5 rounded" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
-                                    {cand.kind === "skills" ? "Skill" : "Agent"}
+                                    {kindLabel(cand.kind)}
                                   </span>
                                   {cand.already_in_vault ? (
                                     <span
@@ -1556,14 +1576,14 @@ export function SkillsView({
 
       {creatingKind && (
         <div className="ui-card p-3 mb-3 space-y-2.5 text-sm">
-          <div className="font-medium">New vault {creatingKind === "skills" ? "skill (SKILL.md)" : "agent persona"}</div>
+          <div className="font-medium">New vault {creatingKind === "skills" ? "skill (SKILL.md)" : creatingKind === "commands" ? "slash command" : "agent persona"}</div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <label className="text-xs" style={dim}>Slug name
               <input
                 className={field + " mt-0.5 font-mono"}
                 style={border}
                 autoFocus
-                placeholder={creatingKind === "skills" ? "e.g. mobile-ui-craft" : "e.g. architecture-reviewer"}
+                placeholder={creatingKind === "skills" ? "e.g. mobile-ui-craft" : creatingKind === "commands" ? "e.g. release-notes" : "e.g. architecture-reviewer"}
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
               />
@@ -1613,16 +1633,23 @@ export function SkillsView({
             <label className="text-xs" style={dim}>Tags (comma separated)
               <input className={field + " mt-0.5"} style={border} placeholder="mobile, pwa, ui" value={newTags} onChange={(e) => setNewTags(e.target.value)} />
             </label>
-            {creatingKind === "agents" && (
-              <label className="text-xs" style={dim}>Preferred tools (comma separated)
+            {creatingKind !== "skills" && (
+              <label className="text-xs" style={dim}>{creatingKind === "commands" ? "Allowed tools" : "Preferred tools"} (comma separated)
                 <input className={field + " mt-0.5"} style={border} placeholder="Read, Grep, Glob" value={newTools} onChange={(e) => setNewTools(e.target.value)} />
               </label>
             )}
           </div>
-          {creatingKind === "agents" && (
-            <label className="block text-xs" style={dim}>Suggested model (optional)
-              <input className={field + " mt-0.5"} style={border} placeholder="inherit / pro / flash" value={newModel} onChange={(e) => setNewModel(e.target.value)} />
-            </label>
+          {creatingKind !== "skills" && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <label className="block text-xs" style={dim}>Suggested model (optional)
+                <input className={field + " mt-0.5"} style={border} placeholder="inherit / pro / flash" value={newModel} onChange={(e) => setNewModel(e.target.value)} />
+              </label>
+              {creatingKind === "commands" && (
+                <label className="block text-xs" style={dim}>Arguments hint (optional; the body can use $ARGUMENTS)
+                  <input className={field + " mt-0.5 font-mono"} style={border} placeholder="[path]" value={newArgHint} onChange={(e) => setNewArgHint(e.target.value)} />
+                </label>
+              )}
+            </div>
           )}
           <div className="flex gap-2 pt-1">
             <button type="button" className={primary} style={{ background: "var(--accent)" }} disabled={saving} onClick={() => void submitCreate()}>

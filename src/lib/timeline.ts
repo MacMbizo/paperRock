@@ -1,4 +1,5 @@
 import type { Commit, LibraryItem, Memory } from "./ipc";
+import { kindLabel } from "./skills";
 import { TYPE_LABELS, formatOrigin, memoryTitle } from "./memory";
 
 export interface TimelineEvent {
@@ -116,7 +117,7 @@ export function buildAgentTimeline(
       origin,
       originLabel: originDisplayLabel(origin),
       kind: "skill",
-      title: `${s.kind === "skills" ? "Skill" : "Agent"}: ${s.name}`,
+      title: `${kindLabel(s.kind)}: ${s.name}`,
       subtitle: `${s.description} · v${Math.max(1, s.revision || 1)} (${s.category || "General"})`,
       skillName: s.name,
     });

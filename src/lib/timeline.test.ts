@@ -48,6 +48,7 @@ const lib = (over: Partial<LibraryItem>): LibraryItem => ({
   synthesized: true,
   created: "2026-11-30",
   revision: 2,
+  argument_hint: "",
   ...over,
 });
 

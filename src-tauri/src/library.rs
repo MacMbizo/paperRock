@@ -28,7 +28,28 @@ pub struct Item {
     pub synthesized: bool,
     pub created: String,
     pub revision: u32,
+    /// Slash commands only: the `argument-hint` shown by Claude Code (e.g. "[path]").
+    pub argument_hint: String,
 }
+
+/// Library item kinds: skills (`SKILL.md` packages), agents (role definitions) and slash commands.
+pub const KINDS: [&str; 3] = ["skills", "agents", "commands"];
+
+pub fn is_kind(kind: &str) -> bool {
+    KINDS.contains(&kind)
+}
+
+/// "skill" / "agent" / "command": used in memory links (`skill:<name>`), prompt names and labels.
+pub fn singular(kind: &str) -> &str {
+    match kind {
+        "skills" => "skill",
+        "agents" => "agent",
+        "commands" => "command",
+        other => other.trim_end_matches('s'),
+    }
+}
+
+const KIND_ERROR: &str = "kind must be 'skills', 'agents' or 'commands'";
 
 /// Split `---\nyaml\n---\nbody`. Malformed or missing frontmatter yields an empty mapping and the whole text as body.
 pub fn split_frontmatter(text: &str) -> (Mapping, String) {
@@ -200,7 +221,7 @@ fn export_kind(dir: &Path) -> Option<String> {
     let text = fs::read_to_string(dir.join("_schema.yaml")).ok()?;
     match serde_yaml::from_str::<Value>(&text).ok()? {
         Value::Mapping(m) => match str_of(&m, "exportKind").as_str() {
-            k @ ("agents" | "skills") => Some(k.to_string()),
+            k @ ("agents" | "skills" | "commands") => Some(k.to_string()),
             _ => None,
         },
         _ => None,
@@ -254,6 +275,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<Item>) {
                 synthesized,
                 created,
                 revision,
+                argument_hint: str_of(&fm, "argument-hint"),
             });
         }
     }
@@ -326,14 +348,15 @@ fn parse_vault_entry(vault: &Path, kind: &str, file_path: &Path, fallback_name: 
         synthesized,
         created,
         revision: u32_of(&fm, "revision"),
+        argument_hint: str_of(&fm, "argument-hint"),
     })
 }
 
-/// All valid agents and skills stored inside the central memory vault (`<vault>/skills/...` and `<vault>/agents/...`).
-/// Supports `<vault>/skills/synthesized/<slug>/SKILL.md`, `<kind>/<slug>/SKILL.md` (or `AGENT.md`), and flat `<kind>/<slug>.md`.
+/// All valid agents, skills and commands stored inside the central memory vault (`<vault>/skills/...`, `<vault>/agents/...`, `<vault>/commands/...`).
+/// Supports `<vault>/skills/synthesized/<slug>/SKILL.md`, `<kind>/<slug>/SKILL.md` (or `AGENT.md` / `COMMAND.md`), and flat `<kind>/<slug>.md`.
 pub fn scan_vault(vault: &Path) -> Vec<Item> {
     let mut all = vec![];
-    for (kind, pkg_file) in [("skills", "SKILL.md"), ("agents", "AGENT.md")] {
+    for (kind, pkg_file) in [("skills", "SKILL.md"), ("agents", "AGENT.md"), ("commands", "COMMAND.md")] {
         let dir = vault.join(kind);
         // Synthesized skills live in `<vault>/skills/synthesized/<slug>/SKILL.md` and take priority on slug collision.
         if kind == "skills" {
@@ -435,6 +458,7 @@ pub fn save_vault_item(
 }
 
 /// Save or update a vault skill or agent while optionally recording provenance, category, and pin state.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn save_vault_item_with_source(
     vault: &Path,
@@ -451,7 +475,28 @@ pub fn save_vault_item_with_source(
     category: &str,
     pinned: bool,
 ) -> Result<Item, String> {
-    let item = write_vault_item_no_snapshot(
+    save_vault_item_full(vault, kind, name, description, body, tools, model, tags, origin, source_repo, source_commit, category, pinned, None)
+}
+
+/// [`save_vault_item_with_source`] that can also set a command's `argument-hint` (`None` keeps the current one).
+#[allow(clippy::too_many_arguments)]
+pub fn save_vault_item_full(
+    vault: &Path,
+    kind: &str,
+    name: &str,
+    description: &str,
+    body: &str,
+    tools: &[String],
+    model: &str,
+    tags: &[String],
+    origin: &str,
+    source_repo: &str,
+    source_commit: &str,
+    category: &str,
+    pinned: bool,
+    argument_hint: Option<&str>,
+) -> Result<Item, String> {
+    let item = write_vault_item_ext(
         vault,
         kind,
         name,
@@ -465,6 +510,7 @@ pub fn save_vault_item_with_source(
         source_commit,
         category,
         pinned,
+        argument_hint,
     )?;
     if vault.join(".git").exists() {
         let _ = crate::git::snapshot(vault, &format!("library: save {kind}/{}", item.name));
@@ -473,6 +519,7 @@ pub fn save_vault_item_with_source(
 }
 
 /// Write a vault skill or agent without creating a per-item git commit (used by batch import + single-item save).
+/// A command's existing `argument-hint` is kept.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_vault_item_no_snapshot(
     vault: &Path,
@@ -489,11 +536,32 @@ pub(crate) fn write_vault_item_no_snapshot(
     category: &str,
     pinned: bool,
 ) -> Result<Item, String> {
+    write_vault_item_ext(vault, kind, name, description, body, tools, model, tags, origin, source_repo, source_commit, category, pinned, None)
+}
+
+/// Like [`write_vault_item_no_snapshot`], and sets a command's `argument-hint` when `argument_hint` is `Some`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_vault_item_ext(
+    vault: &Path,
+    kind: &str,
+    name: &str,
+    description: &str,
+    body: &str,
+    tools: &[String],
+    model: &str,
+    tags: &[String],
+    origin: &str,
+    source_repo: &str,
+    source_commit: &str,
+    category: &str,
+    pinned: bool,
+    argument_hint: Option<&str>,
+) -> Result<Item, String> {
     if !vault.is_dir() {
         return Err("the memory vault does not exist".into());
     }
-    if kind != "skills" && kind != "agents" {
-        return Err("kind must be 'skills' or 'agents'".into());
+    if !is_kind(kind) {
+        return Err(KIND_ERROR.into());
     }
     let name = name.trim();
     if !valid_name(name) {
@@ -536,10 +604,21 @@ pub(crate) fn write_vault_item_no_snapshot(
     let clean_commit = source_commit.trim().chars().take(64).collect::<String>();
     let clean_cat = category.trim().chars().take(60).collect::<String>();
     let is_synth = kind == "skills" && clean_origin.eq_ignore_ascii_case("synthesized");
+    let clean_hint: String = if kind == "commands" {
+        match argument_hint {
+            Some(h) => h.trim().chars().take(120).collect(),
+            None => existing.as_ref().map(|e| e.argument_hint.clone()).unwrap_or_default(),
+        }
+    } else {
+        String::new()
+    };
 
     let mut fm = Mapping::new();
     fm.insert(Value::String("name".into()), Value::String(name.to_string()));
     fm.insert(Value::String("description".into()), Value::String(desc.to_string()));
+    if !clean_hint.is_empty() {
+        fm.insert(Value::String("argument-hint".into()), Value::String(clean_hint.clone()));
+    }
     if !clean_tools.is_empty() {
         fm.insert(Value::String("tools".into()), Value::Sequence(clean_tools.iter().cloned().map(Value::String).collect()));
     }
@@ -575,7 +654,7 @@ pub(crate) fn write_vault_item_no_snapshot(
             vault.join("skills").join(name).join("SKILL.md")
         }
     } else {
-        vault.join("agents").join(format!("{name}.md"))
+        vault.join(kind).join(format!("{name}.md"))
     };
     write_atomic_md(&target, &content)?;
     if kind == "skills" {
@@ -618,12 +697,13 @@ pub(crate) fn write_vault_item_no_snapshot(
         synthesized: is_synth,
         created,
         revision,
+        argument_hint: clean_hint,
     })
 }
 
 fn trash_vault_item_no_snapshot(vault: &Path, kind: &str, name: &str) -> Result<(), String> {
-    if kind != "skills" && kind != "agents" {
-        return Err("kind must be 'skills' or 'agents'".into());
+    if !is_kind(kind) {
+        return Err(KIND_ERROR.into());
     }
     let name = name.trim();
     if !valid_name(name) {
@@ -724,8 +804,8 @@ pub fn update_vault_items_bulk(
 
 /// Rename a vault skill or agent and update any linked references in saved memories.
 pub fn rename_vault_item(vault: &Path, kind: &str, old_name: &str, new_name: &str) -> Result<Item, String> {
-    if kind != "skills" && kind != "agents" {
-        return Err("kind must be 'skills' or 'agents'".into());
+    if !is_kind(kind) {
+        return Err(KIND_ERROR.into());
     }
     let old_name = old_name.trim();
     let new_name = new_name.trim();
@@ -746,7 +826,7 @@ pub fn rename_vault_item(vault: &Path, kind: &str, old_name: &str, new_name: &st
         return Err(format!("a {kind} named \"{new_name}\" already exists"));
     }
 
-    let created = write_vault_item_no_snapshot(
+    let created = write_vault_item_ext(
         vault,
         kind,
         new_name,
@@ -760,6 +840,7 @@ pub fn rename_vault_item(vault: &Path, kind: &str, old_name: &str, new_name: &st
         &existing.source_commit,
         &existing.category,
         existing.pinned,
+        Some(&existing.argument_hint),
     )?;
 
     if kind == "skills" {
@@ -776,7 +857,7 @@ pub fn rename_vault_item(vault: &Path, kind: &str, old_name: &str, new_name: &st
         let _ = fs::remove_file(old_flat);
     }
 
-    let prefix = if kind == "skills" { "skill" } else { "agent" };
+    let prefix = singular(kind);
     crate::memory::rename_linked_target(vault, &format!("{prefix}:{old_name}"), &format!("{prefix}:{new_name}"));
 
     if vault.join(".git").exists() {
@@ -834,8 +915,7 @@ pub fn recommend_skills(
 
     let mut scored: Vec<(usize, Item, String)> = vec![];
     for item in items {
-        let prefix = if item.kind == "skills" { "skill:" } else { "agent:" };
-        let link_key = format!("{prefix}{}", item.name);
+        let link_key = format!("{}:{}", singular(&item.kind), item.name);
         if let Some(linked_mem) = memories.iter().find(|m| m.linked.iter().any(|l| l.eq_ignore_ascii_case(&link_key))) {
             scored.push((100, item, format!("linked from {}", linked_mem.name)));
             continue;
@@ -887,6 +967,24 @@ pub fn recommend_skills(
 
 /// Text an agent should follow to apply a skill or adopt an agent role.
 pub fn instructions(item: &Item, task: Option<&str>) -> String {
+    let task = task.map(str::trim).filter(|t| !t.is_empty());
+    if item.kind == "commands" {
+        // Claude Code commands take their input through `$ARGUMENTS`; fill it with the task when one is given.
+        let mut head = format!("Run the command \"/{}\": {}", item.name, item.description);
+        if !item.argument_hint.is_empty() {
+            head.push_str(&format!("\nArguments: {}", item.argument_hint));
+        }
+        if !item.tools.is_empty() {
+            head.push_str(&format!("\nAllowed tools: {}", item.tools.join(", ")));
+        }
+        let uses_args = item.body.contains("$ARGUMENTS");
+        let body = item.body.replace("$ARGUMENTS", task.unwrap_or(""));
+        let mut s = format!("{head}\n\n{body}");
+        if let Some(t) = task.filter(|_| !uses_args) {
+            s.push_str(&format!("\n\nArguments / task: {t}"));
+        }
+        return s;
+    }
     let mut s = if item.kind == "skills" {
         format!("Follow the skill \"{}\".\nWhen to use: {}\n\n{}", item.name, item.description, item.body)
     } else {
@@ -899,10 +997,138 @@ pub fn instructions(item: &Item, task: Option<&str>) -> String {
         }
         format!("{head}\n\n{}", item.body)
     };
-    if let Some(t) = task.map(str::trim).filter(|t| !t.is_empty()) {
+    if let Some(t) = task {
         s.push_str(&format!("\n\nTask: {t}"));
     }
     s
+}
+
+/// Words that say what kind of thing is wanted rather than what it is about.
+const SEARCH_NOISE: &[&str] = &[
+    "a", "an", "and", "the", "for", "with", "to", "of", "in", "on", "or", "my", "me", "some", "any", "skill", "skills",
+    "agent", "agents", "command", "commands", "tool", "tools", "help", "helper",
+];
+
+fn search_terms(query: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for w in query.to_lowercase().split(|c: char| !c.is_alphanumeric()) {
+        if !w.is_empty() && !SEARCH_NOISE.contains(&w) && !out.iter().any(|o| o == w) {
+            out.push(w.to_string());
+        }
+    }
+    out
+}
+
+fn search_words(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Loose word match: "analysis" finds "analytics"/"analyst", "tests" finds "test",
+/// but "excel" does not find "excellence" (short terms only allow short endings).
+fn word_matches(term: &str, word: &str) -> bool {
+    if term == word {
+        return true;
+    }
+    let tlen = term.chars().count();
+    let wlen = word.chars().count();
+    if tlen <= 5 {
+        if word.starts_with(term) && wlen <= tlen + 3 && tlen >= 3 {
+            return true;
+        }
+    } else {
+        let stem: String = term.chars().take((tlen - 3).max(5)).collect();
+        if word.starts_with(&stem) {
+            return true;
+        }
+    }
+    wlen >= 4 && term.starts_with(word) && tlen <= wlen + 3
+}
+
+/// Result of [`search`]: items that match every query word, then items that match some of them.
+pub struct SearchResult<'a> {
+    pub full: Vec<&'a Item>,
+    pub partial: Vec<&'a Item>,
+    /// true when a category was given and no item of the wanted kind has it
+    pub unknown_category: bool,
+}
+
+/// Library search used by the MCP `list_library` tool: kind and category filters, then a ranked
+/// word search over name (strongest), tags, category and description. Without a query everything
+/// that passes the filters is returned in library order.
+pub fn search<'a>(items: &'a [Item], kind: Option<&str>, query: Option<&str>, category: Option<&str>) -> SearchResult<'a> {
+    let category = category.map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty());
+    let of_kind: Vec<&Item> = items.iter().filter(|i| kind.is_none_or(|k| k == i.kind)).collect();
+    let in_cat: Vec<&Item> = of_kind
+        .iter()
+        .copied()
+        .filter(|i| {
+            category.as_ref().is_none_or(|c| {
+                i.category.to_lowercase().contains(c.as_str()) || (c.contains("synth") && i.synthesized) || (c.contains("pin") && i.pinned)
+            })
+        })
+        .collect();
+    let unknown_category = category.is_some() && in_cat.is_empty();
+    let terms = query.map(search_terms).unwrap_or_default();
+    if terms.is_empty() {
+        return SearchResult { full: in_cat, partial: vec![], unknown_category };
+    }
+    let phrase = terms.join(" ");
+    let mut scored: Vec<(usize, usize, &Item)> = vec![];
+    for item in in_cat {
+        let name_words = search_words(&item.name);
+        let tag_words: Vec<String> = item.tags.iter().flat_map(|t| search_words(t)).collect();
+        let cat_words = search_words(&item.category);
+        let desc_words = search_words(&item.description);
+        let mut score = 0usize;
+        let mut hits = 0usize;
+        for t in &terms {
+            let field = |ws: &[String]| ws.iter().any(|w| word_matches(t, w));
+            let s = if field(&name_words) {
+                6
+            } else if field(&tag_words) {
+                4
+            } else if field(&cat_words) {
+                3
+            } else if field(&desc_words) {
+                1
+            } else {
+                0
+            };
+            if s > 0 {
+                hits += 1;
+                score += s;
+            }
+        }
+        if hits == 0 {
+            continue;
+        }
+        if terms.len() > 1 && name_words.join(" ").contains(&phrase) {
+            score += 6;
+        }
+        score += usize::from(item.pinned) * 2 + usize::from(item.synthesized) * 2;
+        scored.push((hits, score, item));
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.name.cmp(&b.2.name)));
+    let n = terms.len();
+    let (full, partial): (Vec<_>, Vec<_>) = scored.into_iter().partition(|(hits, _, _)| *hits == n);
+    SearchResult {
+        full: full.into_iter().map(|x| x.2).collect(),
+        // a word matched only in passing is noise once other items match everything
+        partial: partial.into_iter().filter(|(_, score, _)| *score >= 3 || n == 1).map(|x| x.2).collect(),
+        unknown_category,
+    }
+}
+
+/// Distinct categories of the items (of a kind), sorted, for "did you mean" messages.
+pub fn categories(items: &[Item], kind: Option<&str>) -> Vec<String> {
+    let mut c: Vec<String> = items.iter().filter(|i| kind.is_none_or(|k| k == i.kind)).map(|i| i.category.clone()).collect();
+    c.sort();
+    c.dedup();
+    c
 }
 
 #[cfg(test)]
@@ -995,6 +1221,7 @@ mod tests {
             synthesized: false,
             created: String::new(),
             revision: 1,
+            argument_hint: String::new(),
         };
         let t = instructions(&skill, Some("  merge two files "));
         assert!(t.starts_with("Follow the skill \"pdf\"") && t.contains("When to use: PDFs") && t.ends_with("Task: merge two files"));

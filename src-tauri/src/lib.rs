@@ -1169,8 +1169,9 @@ fn vault_skill_save(
     source_commit: Option<String>,
     category: Option<String>,
     pinned: Option<bool>,
+    argument_hint: Option<String>,
 ) -> Result<library::Item, String> {
-    library::save_vault_item_with_source(
+    library::save_vault_item_full(
         &vault_of(&app)?,
         &kind,
         &name,
@@ -1184,6 +1185,7 @@ fn vault_skill_save(
         source_commit.as_deref().unwrap_or(""),
         category.as_deref().unwrap_or(""),
         pinned.unwrap_or(false),
+        argument_hint.as_deref(),
     )
 }
 
@@ -1271,7 +1273,7 @@ async fn skills_import_selected(
         .ok_or_else(|| "Scan a repository or folder first.".to_string())?;
     let wanted: std::collections::HashSet<String> = keys.into_iter().collect();
     if wanted.is_empty() {
-        return Err("Select at least one skill or agent to import.".into());
+        return Err("Select at least one skill, agent or command to import.".into());
     }
     let items: Vec<skills_engine::ImportRequestItem> = scan
         .items
@@ -1287,6 +1289,7 @@ async fn skills_import_selected(
             body: c.body,
             source_repo: scan.source.clone(),
             source_commit: scan.commit.clone(),
+            argument_hint: c.argument_hint,
         })
         .collect();
     tauri::async_runtime::spawn_blocking(move || skills_engine::import_items(&vault, items))

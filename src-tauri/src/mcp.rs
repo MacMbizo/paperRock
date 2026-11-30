@@ -83,16 +83,18 @@ fn tool_defs(ctx: &Ctx) -> Value {
         tools.extend(memory_tool_defs());
     }
     if ctx.vault.is_some() || ctx.has_workspace {
-        tools.push(json!({"name": "list_library", "description": "List the shared library of agents and skills (name and when to use). Check this when a task might match a reusable skill or agent, then call get_skill or get_agent.",
+        tools.push(json!({"name": "list_library", "description": "Search the shared library of skills, agents and slash commands (name and when to use). Check this when a task might match a reusable skill, agent or command, then call get_skill, get_agent or get_command.",
             "inputSchema": {"type": "object", "properties": {
-                "kind": {"type": "string", "enum": ["agents", "skills"]},
-                "query": {"type": "string", "description": "Optional keyword filter across name, description, tags"},
-                "category": {"type": "string", "description": "Optional category filter (e.g. UI & Design, Security & Compliance, AI & Agents)"}
+                "kind": {"type": "string", "enum": ["skills", "agents", "commands"]},
+                "query": {"type": "string", "description": "Optional search words, matched separately across name, tags, category and description and ranked (e.g. \"data analysis\", \"spreadsheet\")"},
+                "category": {"type": "string", "description": "Optional category filter (e.g. Data & Research, UI & Design, Security & Compliance, AI & Agents)"}
             }}}));
         tools.push(json!({"name": "get_skill", "description": "Get the full instructions of a skill from the library by name. Follow them for the current task.",
             "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "task": {"type": "string", "description": "Optional task to append"}}, "required": ["name"]}}));
         tools.push(json!({"name": "get_agent", "description": "Get an agent definition (role prompt, preferred tools and model) from the library by name.",
             "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "task": {"type": "string", "description": "Optional task to append"}}, "required": ["name"]}}));
+        tools.push(json!({"name": "get_command", "description": "Get a slash command's instructions from the library by name (without the leading slash) and carry them out. `arguments` fills the command's $ARGUMENTS.",
+            "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "arguments": {"type": "string", "description": "Optional arguments, as you would type after /name"}}, "required": ["name"]}}));
     }
     if !ctx.has_workspace {
         return Value::Array(tools);
@@ -116,7 +118,16 @@ fn tool_defs(ctx: &Ctx) -> Value {
 
 /// Unique prompt/resource name per library entry, e.g. `skill-pdf` / `agent-reviewer`.
 fn prompt_name(i: &library::Item) -> String {
-    format!("{}-{}", i.kind.trim_end_matches('s'), i.name)
+    format!("{}-{}", library::singular(&i.kind), i.name)
+}
+
+/// The MCP tool that loads an item of this kind.
+fn getter(kind: &str) -> &'static str {
+    match kind {
+        "skills" => "get_skill",
+        "commands" => "get_command",
+        _ => "get_agent",
+    }
 }
 
 const MEMORY_URI: &str = "paperrock://memory/briefing";
@@ -223,7 +234,7 @@ pub fn preview_briefing(
             if count >= 12 {
                 break;
             }
-            let kind = if item.kind == "skills" { "skill" } else { "agent" };
+            let kind = library::singular(&item.kind);
             let prefix = if item.pinned {
                 "★ "
             } else if item.synthesized {
@@ -241,7 +252,7 @@ pub fn preview_briefing(
         let on_demand = items.len().saturating_sub(count);
         if on_demand > 0 {
             let note = format!(
-                "- On-demand library: {on_demand} additional skill(s)/agent(s) available. When asked for specialized skills (e.g. data analysis, Excel, security), call `list_library(query=\"...\", category=\"...\")` and load with `get_skill(\"<name>\")`.\n"
+                "- On-demand library: {on_demand} additional skill(s)/agent(s)/command(s) available. When asked for specialized skills (e.g. data analysis, security, accessibility), call `list_library(query=\"...\", category=\"...\")` and load with `get_skill` / `get_agent` / `get_command`.\n"
             );
             if count == 0 {
                 block = format!("\n## On-demand skills library\n{note}");
@@ -272,7 +283,7 @@ fn format_recommendations(recs: &[library::SkillRecommendation]) -> String {
     }
     let mut s = String::from("\n\n---\n\n## Recommended skills & agents\n");
     for rec in recs {
-        let fn_name = if rec.item.kind == "skills" { "get_skill" } else { "get_agent" };
+        let fn_name = getter(&rec.item.kind);
         s.push_str(&format!(
             "- **{}** ({}): {} — call `{fn_name}(\"{}\")`\n",
             rec.item.name, rec.reason, rec.item.description, rec.item.name
@@ -346,7 +357,7 @@ fn memory_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<Stri
             };
             let recs = library::recommend_skills(vault, ws, &[], &query_hint, 2);
             if let Some(first) = recs.first() {
-                let fn_name = if first.item.kind == "skills" { "get_skill" } else { "get_agent" };
+                let fn_name = getter(&first.item.kind);
                 msg.push_str(&format!("\nRelated skill: `{}` (call `{fn_name}`)", first.item.name));
             }
             if let Some(cand) = memory::scan(vault)
@@ -376,12 +387,12 @@ fn instructions(ctx: &Ctx) -> String {
         s.push_str("paperRock keeps the user's central memory and skills bank: decisions, preferences, corrections, lessons, project context, and reusable skills/agents. \
             Automatically at session start call memory_briefing (pass the project name) and follow it; before architectural or UI choices, call memory_recall. \
             When the user corrects you, states a preference, makes a decision, or you learn something durable, call memory_remember (explicit=true only if they asked you to remember it), or use save-lessons when asked to capture lessons. Never store secrets. \
-            Primary (pinned ★) and memory-synthesized (✦) skills in the briefing/prompts list are ready by default via get_skill/get_agent; all other library skills stay on demand — search them with list_library(query, category) when a task or user request asks for specialized skills (for example data analysis or Excel). ");
+            Primary (pinned ★) and memory-synthesized (✦) skills in the briefing/prompts list are ready by default via get_skill/get_agent; all other library skills, agents and slash commands stay on demand — search them with list_library(query, category, kind) when a task or user request asks for specialized skills (for example data analysis or security), and load them with get_skill, get_agent or get_command. ");
     }
     if ctx.has_workspace {
         s.push_str("paperRock also exposes the user's markdown notes workspace via search_notes and read_note");
         if ctx.vault.is_none() {
-            s.push_str(", and any workspace skills/agents via list_library, get_skill, and get_agent");
+            s.push_str(", and any workspace skills/agents/commands via list_library, get_skill, get_agent and get_command");
         }
         s.push('.');
     }
@@ -401,9 +412,12 @@ pub fn call_tool(ctx: &Ctx, name: &str, args: &Value) -> Value {
                 if ctx.vault.is_none() && !ctx.has_workspace {
                     return Err("neither a memory vault nor a workspace is connected".into());
                 }
-                let kind = args.get("kind").and_then(|v| v.as_str());
-                let query = opt(args, "query").map(|q| q.to_lowercase());
-                let category = opt(args, "category").map(|c| c.to_lowercase());
+                let kind = opt(args, "kind");
+                if let Some(k) = kind.filter(|k| !library::is_kind(k)) {
+                    return Err(format!("unknown kind \"{k}\"; use skills, agents or commands"));
+                }
+                let query = opt(args, "query");
+                let category = opt(args, "category");
                 let mut items = library_items(ctx);
                 items.sort_by(|a, b| {
                     b.pinned
@@ -412,46 +426,81 @@ pub fn call_tool(ctx: &Ctx, name: &str, args: &Value) -> Value {
                         .then(a.kind.cmp(&b.kind))
                         .then(a.name.cmp(&b.name))
                 });
-                let filtered: Vec<&library::Item> = items
-                    .iter()
-                    .filter(|i| kind.is_none_or(|k| k == i.kind))
-                    .filter(|i| {
-                        category.as_ref().is_none_or(|c| {
-                            i.category.to_lowercase().contains(c) || (c.contains("synth") && i.synthesized)
-                        })
-                    })
-                    .filter(|i| {
-                        query.as_ref().is_none_or(|q| {
-                            i.name.to_lowercase().contains(q)
-                                || i.description.to_lowercase().contains(q)
-                                || i.tags.iter().any(|t| t.to_lowercase().contains(q))
-                        })
-                    })
-                    .collect();
-                let total = filtered.len();
-                let limit = if query.is_some() || category.is_some() { total } else { 100 };
-                let mut lines: Vec<String> = filtered
-                    .into_iter()
-                    .take(limit)
-                    .map(|i| format!("{} {} - {}", if i.kind == "skills" { "skill" } else { "agent" }, i.name, i.description))
-                    .collect();
-                if total > limit {
-                    lines.push(format!("... ({} more not shown; pass `query` to filter)", total - limit));
+                if items.is_empty() {
+                    return Ok("(the library is empty)".into());
                 }
-                return Ok(if lines.is_empty() { "(the library is empty)".into() } else { lines.join("\n") });
+                let res = library::search(&items, kind, query, category);
+                if res.unknown_category {
+                    return Ok(format!(
+                        "no {} in category \"{}\". Categories: {}",
+                        kind.unwrap_or("items"),
+                        category.unwrap_or_default(),
+                        library::categories(&items, kind).join(", ")
+                    ));
+                }
+                let line = |i: &library::Item| format!("{} {} - {}", library::singular(&i.kind), i.name, i.description);
+                const LIMIT: usize = 60;
+                let mut lines: Vec<String> = res.full.iter().take(LIMIT).map(|i| line(i)).collect();
+                let mut shown = lines.len();
+                if query.is_some() && !res.partial.is_empty() && shown < LIMIT {
+                    if !lines.is_empty() {
+                        lines.push("-- partial matches --".into());
+                    }
+                    for i in res.partial.iter().take(LIMIT - shown) {
+                        lines.push(line(i));
+                        shown += 1;
+                    }
+                }
+                let total = res.full.len() + if query.is_some() { res.partial.len() } else { 0 };
+                if total > shown {
+                    lines.push(format!("... ({} more not shown; pass `query`, `category` or `kind` to narrow)", total - shown));
+                }
+                if lines.is_empty() {
+                    return Ok(format!(
+                        "nothing in the library matches{}. Try fewer or broader words, or a category: {}",
+                        query.map(|q| format!(" \"{q}\"")).unwrap_or_default(),
+                        library::categories(&items, kind).join(", ")
+                    ));
+                }
+                return Ok(lines.join("\n"));
             }
-            "get_skill" | "get_agent" => {
+            "get_skill" | "get_agent" | "get_command" => {
                 if ctx.vault.is_none() && !ctx.has_workspace {
                     return Err("neither a memory vault nor a workspace is connected".into());
                 }
-                let kind = if name == "get_skill" { "skills" } else { "agents" };
-                let wanted = arg(args, "name")?;
+                let kind = match name {
+                    "get_skill" => "skills",
+                    "get_command" => "commands",
+                    _ => "agents",
+                };
+                let wanted = arg(args, "name")?.trim().trim_start_matches('/');
                 let items = library_items(ctx);
+                let task = args.get("task").or_else(|| args.get("arguments")).and_then(|v| v.as_str());
                 return match library::find(&items, kind, wanted) {
-                    Some(i) => Ok(library::instructions(i, args.get("task").and_then(|v| v.as_str()))),
+                    Some(i) => Ok(library::instructions(i, task)),
                     None => {
-                        let avail: Vec<&str> = items.iter().filter(|i| i.kind == kind).map(|i| i.name.as_str()).collect();
-                        Err(format!("no {} named \"{wanted}\" (available: {})", kind.trim_end_matches('s'), if avail.is_empty() { "none".into() } else { avail.join(", ") }))
+                        let label = library::singular(kind);
+                        // another kind with that name is a common mix-up (e.g. a command asked for as a skill)
+                        if let Some(other) = items.iter().find(|i| i.name == wanted) {
+                            return Err(format!("no {label} named \"{wanted}\", but there is a {} with that name: call `{}`", library::singular(&other.kind), getter(&other.kind)));
+                        }
+                        let all: Vec<&str> = items.iter().filter(|i| i.kind == kind).map(|i| i.name.as_str()).collect();
+                        if all.len() <= 20 {
+                            let avail = if all.is_empty() { "none".to_string() } else { all.join(", ") };
+                            return Err(format!("no {label} named \"{wanted}\" (available: {avail})"));
+                        }
+                        let close: Vec<&str> = library::search(&items, Some(kind), Some(wanted), None)
+                            .full
+                            .into_iter()
+                            .chain(library::search(&items, Some(kind), Some(wanted), None).partial)
+                            .take(8)
+                            .map(|i| i.name.as_str())
+                            .collect();
+                        Err(if close.is_empty() {
+                            format!("no {label} named \"{wanted}\"; search with list_library(query=..., kind=\"{kind}\")")
+                        } else {
+                            format!("no {label} named \"{wanted}\" (closest: {})", close.join(", "))
+                        })
                     }
                 };
             }
@@ -1055,6 +1104,45 @@ mod tests {
 
     fn call(c: &Ctx, name: &str, args: Value) -> Value {
         rpc(c, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}))
+    }
+
+    #[test]
+    fn library_search_commands_and_helpful_misses_over_rpc() {
+        let c = with_vault("libsearch", "auto", false);
+        let v = c.vault.clone().unwrap();
+        let save = |kind: &str, name: &str, desc: &str, cat: &str| {
+            library::save_vault_item_full(&v, kind, name, desc, "Do the work. Input: $ARGUMENTS", &[], "", &[], "user", "", "", cat, false, Some("[path]"))
+                .unwrap();
+        };
+        save("skills", "senior-data-scientist", "Statistical modeling and predictive analytics", "Data & Research");
+        save("skills", "data-quality-auditor", "Profile datasets for completeness", "Data & Research");
+        save("skills", "code-review-excellence", "Effective code review practices", "Architecture & Review");
+        save("agents", "cs-data-analyst", "Analyses data for the team", "Data & Research");
+        save("commands", "a11y-audit", "Scan a frontend project for WCAG issues", "UI & Design");
+
+        // separate words, ranked; noise words like "skills" are ignored
+        let out = tool_text_of(&c, "list_library", json!({"query": "data analysis skills"}));
+        let first_lines: Vec<&str> = out.lines().take(2).collect();
+        assert!(first_lines.iter().any(|l| l.contains("senior-data-scientist")), "{out}");
+        assert!(out.contains("cs-data-analyst") && out.contains("data-quality-auditor"), "{out}");
+        // "excel" must not pull in "excellence"
+        assert!(!tool_text_of(&c, "list_library", json!({"query": "excel"})).contains("code-review-excellence"));
+        // commands are listed and loadable, with $ARGUMENTS filled in
+        assert!(tool_text_of(&c, "list_library", json!({"kind": "commands"})).starts_with("command a11y-audit"));
+        let cmd = tool_text_of(&c, "get_command", json!({"name": "/a11y-audit", "arguments": "./src"}));
+        assert!(cmd.starts_with("Run the command \"/a11y-audit\"") && cmd.contains("Arguments: [path]") && cmd.contains("Input: ./src"), "{cmd}");
+        // wrong kind points at the right getter; unknown category lists the real ones
+        let wrong = call_tool(&c, "get_skill", &json!({"name": "a11y-audit"}));
+        assert!(wrong["content"][0]["text"].as_str().unwrap().contains("get_command"));
+        let cat = tool_text_of(&c, "list_library", json!({"category": "Data & Analytics"}));
+        assert!(cat.contains("Categories:") && cat.contains("Data & Research"), "{cat}");
+        let names: Vec<String> = rpc(&c, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        assert!(names.contains(&"get_command".to_string()));
     }
 
     #[test]

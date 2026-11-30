@@ -1,4 +1,20 @@
-import type { LibraryItem } from "./ipc";
+import type { LibraryItem, LibraryKind } from "./ipc";
+
+/** "Skill" / "Agent" / "Command" for badges and messages. */
+export function kindLabel(kind: LibraryKind): string {
+  return kind === "skills" ? "Skill" : kind === "commands" ? "Command" : "Agent";
+}
+
+/** "skill" / "agent" / "command": the prefix used in memory links (`skill:<name>`). */
+export function kindSingular(kind: LibraryKind): string {
+  return kind === "skills" ? "skill" : kind === "commands" ? "command" : "agent";
+}
+
+/** The MCP call an AI uses to load this item. */
+export function mcpCallFor(item: Pick<LibraryItem, "kind" | "name">): string {
+  const fn = item.kind === "skills" ? "get_skill" : item.kind === "commands" ? "get_command" : "get_agent";
+  return `${fn}("${item.name}")`;
+}
 
 export const DEFAULT_CATEGORIES = [
   "UI & Design",
@@ -15,13 +31,13 @@ export const DEFAULT_CATEGORIES = [
 
 export type SkillSort = "pinned-az" | "updated" | "revisions" | "linked" | "name-za";
 
-/** Case-insensitive match across name, description, category, tags, and body. */
+/** Case-insensitive match across name, description, category, tags, and body.
+ * Each word of the query must appear somewhere ("data analysis" finds "senior-data-scientist … analytics"). */
 export function matchesSkillQuery(item: LibraryItem, query: string): boolean {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  return [item.name, item.description, item.category, item.tags.join(" "), item.body].some((f) =>
-    f.toLowerCase().includes(q),
-  );
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const hay = [item.name, item.description, item.category, item.tags.join(" "), item.body].join("\n").toLowerCase();
+  return words.every((w) => hay.includes(w) || (w.length > 5 && hay.includes(w.slice(0, Math.max(5, w.length - 3)))));
 }
 
 /** Distinct categories present in `items` with item counts, sorted by count descending (with General last). */

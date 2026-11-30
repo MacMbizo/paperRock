@@ -13,6 +13,7 @@ import { ProjectsView } from "./ProjectsView";
 import { GrowthView } from "./GrowthView";
 import { HealthView } from "./HealthView";
 import { SkillsView } from "./SkillsView";
+import { kindSingular } from "../lib/skills";
 
 const dim = { color: "var(--fg-dim)" } as const;
 const field = "w-full px-2 py-1 rounded border bg-transparent text-sm";
@@ -91,7 +92,7 @@ function Card({ m, inbox, existing, open, projects, libraryItems, onToggle, onOp
   const panelId = `mem-${inbox ? "i" : "s"}-${m.slug}`;
   const skillLinks = m.linked.filter((l) => l.startsWith("skill:") || l.startsWith("agent:"));
   const availableToLink = libraryItems.filter((item) => {
-    const k = `${item.kind === "skills" ? "skill" : "agent"}:${item.name}`;
+    const k = `${kindSingular(item.kind)}:${item.name}`;
     return !m.linked.includes(k);
   });
 
@@ -269,7 +270,7 @@ function Card({ m, inbox, existing, open, projects, libraryItems, onToggle, onOp
                 >
                   <option value="">+ Link skill or agent…</option>
                   {availableToLink.map((item) => {
-                    const val = `${item.kind === "skills" ? "skill" : "agent"}:${item.name}`;
+                    const val = `${kindSingular(item.kind)}:${item.name}`;
                     return <option key={val} value={val}>{val} — {item.description}</option>;
                   })}
                 </select>

@@ -298,6 +298,7 @@ pub struct ImportCandidate {
     pub tags: Vec<String>,
     pub body: String,
     pub rel_path: String,
+    pub argument_hint: String,
     pub safety_flags: Vec<String>,
     pub already_in_vault: bool,
     pub changed_from_vault: bool,
@@ -327,6 +328,8 @@ pub struct ImportRequestItem {
     pub source_repo: String,
     #[serde(default)]
     pub source_commit: String,
+    #[serde(default)]
+    pub argument_hint: String,
 }
 
 /// Heuristic safety scan for imported skill/agent markdown before saving into the vault.
@@ -421,22 +424,31 @@ fn walk_skill_packages(root: &Path, dir: &Path, out: &mut Vec<Item>) {
         if !p.is_file() {
             continue;
         }
-        let kind = if fname.eq_ignore_ascii_case("SKILL.md") {
-            "skills"
+        let package = if fname.eq_ignore_ascii_case("SKILL.md") {
+            Some("skills")
         } else if fname.eq_ignore_ascii_case("AGENT.md") {
-            "agents"
+            Some("agents")
+        } else if fname.eq_ignore_ascii_case("COMMAND.md") {
+            Some("commands")
         } else {
-            continue;
+            None
         };
+        // Claude Code style: one `.md` per agent/command inside an `agents/` or `commands/` folder (any depth below it).
+        let flat = if package.is_none() { flat_kind(root, &p, &fname) } else { None };
+        let Some(kind) = package.or(flat) else { continue };
         let Ok(text) = fs::read_to_string(&p) else { continue };
         let (fm, body) = split_frontmatter(&text);
-        let parent_name = p
-            .parent()
-            .and_then(|d| d.file_name())
-            .and_then(|n| n.to_str())
-            .unwrap_or(if kind == "skills" { "skill" } else { "agent" });
         let raw_name = yaml_str(&fm, "name");
-        let name = memory::slugify(if raw_name.is_empty() { parent_name } else { &raw_name }).unwrap_or_default();
+        if flat.is_some() && (fm.is_empty() || (raw_name.is_empty() && !yaml_str(&fm, "title").is_empty())) {
+            // no frontmatter = a guide or README; `title` without `name` = a docs-site page about the item, not the item
+            continue;
+        }
+        let fallback = if flat.is_some() {
+            p.file_stem().and_then(|n| n.to_str()).unwrap_or("item")
+        } else {
+            p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()).unwrap_or(library::singular(kind))
+        };
+        let name = memory::slugify(if raw_name.is_empty() { fallback } else { &raw_name }).unwrap_or_default();
         if !crate::claude::valid_name(&name) {
             continue;
         }
@@ -456,11 +468,15 @@ fn walk_skill_packages(root: &Path, dir: &Path, out: &mut Vec<Item>) {
         };
         let updated = yaml_str(&fm, "updated");
         let created = yaml_str(&fm, "created");
+        let tools = {
+            let t = yaml_list(&fm, "tools");
+            if t.is_empty() { yaml_list(&fm, "allowed-tools") } else { t }
+        };
         out.push(Item {
             kind: kind.to_string(),
             name,
             description: desc_clipped,
-            tools: yaml_list(&fm, "tools"),
+            tools,
             model: yaml_str(&fm, "model"),
             body: clean_body,
             path: crate::rel_string(root, &p),
@@ -475,8 +491,31 @@ fn walk_skill_packages(root: &Path, dir: &Path, out: &mut Vec<Item>) {
             synthesized: false,
             created,
             revision: 1,
+            argument_hint: if kind == "commands" { yaml_str(&fm, "argument-hint") } else { String::new() },
         });
     }
+}
+
+/// `agents` / `commands` when `file` is a `.md` somewhere below a folder of that name (inside `root`),
+/// skipping READMEs, guides and templates that live next to the real entries.
+fn flat_kind(root: &Path, file: &Path, fname: &str) -> Option<&'static str> {
+    let lower = fname.to_lowercase();
+    if !lower.ends_with(".md") || lower.starts_with('_') {
+        return None;
+    }
+    let stem = lower.trim_end_matches(".md");
+    if matches!(stem, "readme" | "claude" | "agents" | "gemini" | "template" | "index" | "changelog" | "contributing" | "license") {
+        return None;
+    }
+    let rel = file.strip_prefix(root).ok()?.parent()?;
+    for comp in rel.components().rev() {
+        match comp.as_os_str().to_string_lossy().to_lowercase().as_str() {
+            "agents" => return Some("agents"),
+            "commands" => return Some("commands"),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Discover all importable skills and agents (`SKILL.md`, `AGENT.md`, or `_schema.yaml` folders) under `root`.
@@ -557,6 +596,7 @@ pub fn scan_source(vault: &Path, source: &str) -> Result<ImportScanResult, Strin
                 tags: i.tags,
                 body: i.body,
                 rel_path: i.path,
+                argument_hint: i.argument_hint,
                 safety_flags: flags,
                 already_in_vault: cur.is_some(),
                 changed_from_vault,
@@ -587,7 +627,7 @@ pub struct ImportResult {
 /// Save selected imported skills/agents into the central vault with provenance metadata, capturing per-item errors and committing once.
 pub fn import_items(vault: &Path, items: Vec<ImportRequestItem>) -> Result<ImportResult, String> {
     if items.is_empty() {
-        return Err("Select at least one skill or agent to import.".into());
+        return Err("Select at least one skill, agent or command to import.".into());
     }
     if !vault.is_dir() {
         return Err("the memory vault does not exist".into());
@@ -596,7 +636,7 @@ pub fn import_items(vault: &Path, items: Vec<ImportRequestItem>) -> Result<Impor
     let mut failed = vec![];
     for item in items {
         let origin = if item.source_repo.trim().is_empty() { "imported" } else { "repo-import" };
-        match library::write_vault_item_no_snapshot(
+        match library::write_vault_item_ext(
             vault,
             &item.kind,
             &item.name,
@@ -610,6 +650,7 @@ pub fn import_items(vault: &Path, items: Vec<ImportRequestItem>) -> Result<Impor
             &item.source_commit,
             "",
             false,
+            Some(&item.argument_hint),
         ) {
             Ok(out) => imported.push(out),
             Err(reason) => failed.push(ImportFailure { name: item.name, reason }),
@@ -720,6 +761,7 @@ mod tests {
             synthesized: false,
             created: String::new(),
             revision: 1,
+            argument_hint: String::new(),
         };
 
         let payload = json!({
@@ -826,6 +868,7 @@ mod tests {
                     body: sec.body.clone(),
                     source_repo: "https://github.com/org/skills".into(),
                     source_commit: "deadbeef".into(),
+                    argument_hint: String::new(),
                 },
                 ImportRequestItem {
                     kind: "skills".into(),
@@ -837,6 +880,7 @@ mod tests {
                     body: "token: sk-1234567890abcdefghijklmnop".into(),
                     source_repo: "https://github.com/org/skills".into(),
                     source_commit: "deadbeef".into(),
+                    argument_hint: String::new(),
                 },
             ],
         )
@@ -848,6 +892,87 @@ mod tests {
         assert_eq!(res.failed.len(), 1);
         assert_eq!(res.failed[0].name, "bad-secret-skill");
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Read-only dry run over a real folder: `PAPERROCK_SCAN_DIR=C:/Prj/agent-skills cargo test --lib live_scan_dir -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_scan_dir() {
+        let Ok(dir) = std::env::var("PAPERROCK_SCAN_DIR") else { return };
+        let items = discover_in_dir(Path::new(&dir));
+        for kind in library::KINDS {
+            let of: Vec<&Item> = items.iter().filter(|i| i.kind == kind).collect();
+            println!("{kind}: {}", of.len());
+            for i in of.iter().take(6) {
+                println!("  {} [{}] {}  <- {}", i.name, i.category, memory::clip(&i.description, 70), i.path);
+            }
+        }
+        let flagged = items.iter().filter(|i| !safety_scan(&format!("{}\n{}\n{}", i.name, i.description, i.body)).is_empty()).count();
+        println!("with safety warnings: {flagged}");
+    }
+
+    #[test]
+    fn discovers_flat_agents_and_commands_but_not_guides_or_docs_pages() {
+        let root = tmp("flat-discovery");
+        let w = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        w("agents/engineering/cs-backend.md", "---\nname: cs-backend\ndescription: Backend orchestrator\ntools: [Read, Grep]\nmodel: opus\n---\n\nYou are a backend engineer.\n");
+        w("agents/personas/content-strategist.md", "---\nname: Content Strategist\ndescription: Builds content engines\ntools: Read, Write\n---\n\nPersona body.\n");
+        w("agents/CLAUDE.md", "---\nname: guide\ndescription: x\n---\nGuide\n");
+        w("agents/README.md", "# Agents\n");
+        w("agents/notes.md", "No frontmatter here, so not an agent.\n");
+        w("commands/a11y-audit.md", "---\ndescription: \"Scan for WCAG issues. Usage: /a11y-audit [path]\"\nargument-hint: \"[path]\"\nallowed-tools: Bash, Read\n---\n\n# /a11y-audit\n\nScan $ARGUMENTS.\n");
+        w("pack/commands/ship.md", "---\nname: ship\ndescription: Ship it\n---\nShip.\n");
+        w("docs/agents/cs-backend.md", "---\ntitle: \"Backend docs page\"\ndescription: \"mkdocs mirror\"\n---\nDocs.\n");
+        w("skills/pdf/SKILL.md", "---\nname: pdf\ndescription: PDFs\n---\nSteps\n");
+
+        let items = discover_in_dir(&root);
+        let keys: Vec<String> = items.iter().map(|i| format!("{}:{}", i.kind, i.name)).collect();
+        assert_eq!(
+            keys,
+            ["agents:content-strategist", "agents:cs-backend", "commands:a11y-audit", "commands:ship", "skills:pdf"],
+            "{keys:?}"
+        );
+        let backend = items.iter().find(|i| i.name == "cs-backend").unwrap();
+        assert_eq!(backend.path, "agents/engineering/cs-backend.md", "the real agent wins over the docs page");
+        assert_eq!((backend.tools.clone(), backend.model.as_str()), (vec!["Read".to_string(), "Grep".to_string()], "opus"));
+        let cmd = items.iter().find(|i| i.name == "a11y-audit").unwrap();
+        assert_eq!((cmd.argument_hint.as_str(), cmd.tools.clone()), ("[path]", vec!["Bash".to_string(), "Read".to_string()]));
+
+        // importing keeps the kind and the argument hint
+        let v = root.join("vault");
+        memory::init_vault(&v).unwrap();
+        let scan = scan_source(&v, root.to_str().unwrap()).unwrap();
+        let reqs: Vec<ImportRequestItem> = scan
+            .items
+            .iter()
+            .filter(|c| c.kind != "skills")
+            .map(|c| ImportRequestItem {
+                kind: c.kind.clone(),
+                name: c.name.clone(),
+                description: c.description.clone(),
+                tools: c.tools.clone(),
+                model: c.model.clone(),
+                tags: c.tags.clone(),
+                body: c.body.clone(),
+                source_repo: String::new(),
+                source_commit: String::new(),
+                argument_hint: c.argument_hint.clone(),
+            })
+            .collect();
+        let res = import_items(&v, reqs).unwrap();
+        assert_eq!((res.imported.len(), res.failed.len()), (4, 0));
+        assert!(v.join("commands").join("a11y-audit.md").is_file() && v.join("agents").join("cs-backend.md").is_file());
+        let vault_items = library::scan_vault(&v);
+        let saved = library::find(&vault_items, "commands", "a11y-audit").unwrap();
+        assert_eq!(saved.argument_hint, "[path]");
+        // a rename keeps the hint
+        let renamed = library::rename_vault_item(&v, "commands", "a11y-audit", "wcag-audit").unwrap();
+        assert_eq!(renamed.argument_hint, "[path]");
         let _ = fs::remove_dir_all(&root);
     }
 }

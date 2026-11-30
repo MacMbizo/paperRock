@@ -373,8 +373,11 @@ export const memoryNudgeFeedback = (id: string, action: "helpful" | "noisy" | "s
 export const saveAsset = (name: string, data: Uint8Array) => invoke<string>("save_asset", { name, data: Array.from(data) });
 export const readAssetDataUrl = (path: string) => invoke<string>("read_asset_data_url", { path });
 
+/** Library item kinds: SKILL.md skills, agent role definitions and slash commands. */
+export type LibraryKind = "skills" | "agents" | "commands";
+
 export interface LibraryItem {
-  kind: "skills" | "agents";
+  kind: LibraryKind;
   name: string;
   description: string;
   tools: string[];
@@ -392,11 +395,13 @@ export interface LibraryItem {
   synthesized: boolean;
   created: string;
   revision: number;
+  /** Slash commands only: the argument hint, e.g. "[path]". */
+  argument_hint: string;
 }
 
 export const vaultLibraryList = () => invoke<LibraryItem[]>("vault_library_list");
 export const vaultSkillSave = (item: {
-  kind: "skills" | "agents";
+  kind: LibraryKind;
   name: string;
   description: string;
   body: string;
@@ -408,6 +413,7 @@ export const vaultSkillSave = (item: {
   source_commit?: string;
   category?: string;
   pinned?: boolean;
+  argument_hint?: string;
 }) =>
   invoke<LibraryItem>("vault_skill_save", {
     kind: item.kind,
@@ -422,10 +428,11 @@ export const vaultSkillSave = (item: {
     sourceCommit: item.source_commit ?? "",
     category: item.category ?? "",
     pinned: item.pinned ?? false,
+    argumentHint: item.argument_hint ?? null,
   });
-export const vaultSkillRename = (kind: "skills" | "agents", oldName: string, newName: string) =>
+export const vaultSkillRename = (kind: LibraryKind, oldName: string, newName: string) =>
   invoke<LibraryItem>("vault_skill_rename", { kind, oldName, newName });
-export const vaultSkillDelete = (kind: "skills" | "agents", name: string) =>
+export const vaultSkillDelete = (kind: LibraryKind, name: string) =>
   invoke<void>("vault_skill_delete", { kind, name });
 export const vaultSkillsBulkDelete = (targets: [string, string][]) =>
   invoke<number>("vault_skills_bulk_delete", { targets });
@@ -460,7 +467,7 @@ export interface SynthesizeResult {
 }
 
 export interface ImportCandidate {
-  kind: "skills" | "agents";
+  kind: LibraryKind;
   name: string;
   description: string;
   tools: string[];
@@ -468,6 +475,7 @@ export interface ImportCandidate {
   tags: string[];
   body: string;
   rel_path: string;
+  argument_hint: string;
   safety_flags: string[];
   already_in_vault: boolean;
   changed_from_vault: boolean;
@@ -481,7 +489,7 @@ export interface ImportScanResult {
 }
 
 export interface ImportRequestItem {
-  kind: "skills" | "agents";
+  kind: LibraryKind;
   name: string;
   description: string;
   tools: string[];

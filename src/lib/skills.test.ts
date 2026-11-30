@@ -3,7 +3,10 @@ import type { LibraryItem } from "./ipc";
 import {
   categoryCounts,
   groupSkillsByCategory,
+  kindLabel,
+  kindSingular,
   matchesSkillQuery,
+  mcpCallFor,
   sortSkills,
   synthesizedGrowthStats,
 } from "./skills";
@@ -27,6 +30,7 @@ const skill = (over: Partial<LibraryItem>): LibraryItem => ({
   synthesized: false,
   created: "2026-11-29",
   revision: 1,
+  argument_hint: "",
   ...over,
 });
 
@@ -122,5 +126,21 @@ describe("skills categorization and ordering", () => {
       expect(matchesSkillQuery(item, q)).toBe(true);
     }
     expect(matchesSkillQuery(item, "kubernetes")).toBe(false);
+  });
+});
+
+describe("multi-word search and kind helpers", () => {
+  it("matches each word separately, with loose endings for long words", () => {
+    const item = skill({ name: "senior-data-scientist", description: "Statistical modeling and predictive analytics" });
+    expect(matchesSkillQuery(item, "data analytics")).toBe(true);
+    expect(matchesSkillQuery(item, "data statistics")).toBe(true);
+    expect(matchesSkillQuery(item, "data kubernetes")).toBe(false);
+  });
+
+  it("labels and MCP calls cover commands", () => {
+    expect(kindLabel("commands")).toBe("Command");
+    expect(kindSingular("agents")).toBe("agent");
+    expect(mcpCallFor({ kind: "commands", name: "a11y-audit" })).toBe('get_command("a11y-audit")');
+    expect(mcpCallFor({ kind: "skills", name: "pdf" })).toBe('get_skill("pdf")');
   });
 });
