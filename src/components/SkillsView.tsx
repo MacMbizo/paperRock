@@ -3,6 +3,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { askConfirm } from "../lib/dialogs";
 import { friendlyError } from "../lib/errors";
 import * as ipc from "../lib/ipc";
+import { counts as importCounts, inView, selectedByDefault, statusBadge, statusOf, type ImportView, type Tone } from "../lib/importStatus";
 import { formatOrigin, memoryTitle, parseTags } from "../lib/memory";
 import {
   DEFAULT_CATEGORIES,
@@ -29,6 +30,13 @@ type KindFilter = "all" | ipc.LibraryKind;
 function slugHint(name: string): boolean {
   return /^[a-z0-9][a-z0-9-]*$/.test(name.trim());
 }
+
+const TONE_STYLE: Record<Tone, React.CSSProperties> = {
+  success: { background: "var(--success-bg)", color: "var(--success)" },
+  accent: { background: "var(--accent-soft)", color: "var(--accent)" },
+  warn: { background: "var(--warn-bg)", color: "var(--warn)" },
+  dim: { background: "var(--bg-hover)", color: "var(--fg-dim)" },
+};
 
 function shortRepoLabel(repo: string): string {
   return repo
@@ -643,6 +651,7 @@ export function SkillsView({
   const [bulkSelected, setBulkSelected] = useState<Record<string, boolean>>({});
   const [bulkCategory, setBulkCategory] = useState("UI & Design");
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkSource, setBulkSource] = useState("");
 
   // Synthesis state
   const [synthOpen, setSynthOpen] = useState(false);
@@ -653,6 +662,7 @@ export function SkillsView({
   const [importOpen, setImportOpen] = useState(false);
   const [importSource, setImportSource] = useState("");
   const [importQuery, setImportQuery] = useState("");
+  const [importView, setImportView] = useState<ImportView>("attention");
   const [showAllScanned, setShowAllScanned] = useState(false);
   const [scanBusy, setScanBusy] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
@@ -767,6 +777,13 @@ export function SkillsView({
   const grouped = useMemo(() => groupSkillsByCategory(sortedFiltered), [sortedFiltered]);
 
   const vaultInView = useMemo(() => sortedFiltered.filter((i) => i.source === "vault"), [sortedFiltered]);
+  const importSources = useMemo(() => {
+    const n = new Map<string, number>();
+    for (const i of items) {
+      if (i.source === "vault" && i.source_repo) n.set(i.source_repo, (n.get(i.source_repo) ?? 0) + 1);
+    }
+    return [...n.entries()].sort((a, b) => b[1] - a[1]);
+  }, [items]);
   const bulkSelectedTargets = useMemo<[string, string][]>(() => {
     const out: [string, string][] = [];
     for (const item of items) {
@@ -809,10 +826,11 @@ export function SkillsView({
       setScanResult(res);
       const nextSel: Record<string, boolean> = {};
       for (const cand of res.items) {
-        const k = `${cand.kind}:${cand.name}`;
-        nextSel[k] = cand.safety_flags.length === 0 && (!cand.already_in_vault || cand.changed_from_vault);
+        nextSel[`${cand.kind}:${cand.name}`] = selectedByDefault(cand);
       }
       setSelectedImport(nextSel);
+      // a rescan opens on what needs attention; if nothing does, show everything so the list isn't empty
+      setImportView(importCounts(res.items).attention > 0 ? "attention" : "all");
     } catch (e) {
       setErr(friendlyError(e));
     } finally {
@@ -866,13 +884,16 @@ export function SkillsView({
         onToast({ text: `"${item.name}" was not found in ${shortRepoLabel(item.source_repo)}.` });
         return;
       }
-      if (!match.changed_from_vault) {
-        onToast({ text: `"${item.name}" is up to date (${res.commit || "latest"}).` });
+      const st = statusOf(match);
+      if (st === "up-to-date" || st === "edited") {
+        onToast({ text: `"${item.name}" is up to date (${res.commit || "latest"})${st === "edited" ? "; your edits are kept" : ""}.` });
         return;
       }
       setImportSource(item.source_repo);
       setScanResult(res);
-      setSelectedImport({ [`${match.kind}:${match.name}`]: true });
+      setImportView("all");
+      setImportQuery(item.name);
+      setSelectedImport({ [`${match.kind}:${match.name}`]: st === "update" });
       setImportOpen(true);
       setSynthOpen(false);
       onToast({ text: `Update available for "${item.name}" (${res.commit || "new changes"}). Review below to pull.` });
@@ -978,9 +999,16 @@ export function SkillsView({
     setBulkBusy(true);
     setErr("");
     try {
-      const n = await ipc.vaultSkillsBulkDelete(bulkSelectedTargets);
+      const moved = await ipc.vaultSkillsBulkDelete(bulkSelectedTargets);
+      const n = moved.length;
       setBulkSelected({});
-      onToast({ text: `Removed ${n} ${n === 1 ? "item" : "items"} (kept in _trash).` });
+      onToast({
+        text: `Removed ${n} ${n === 1 ? "item" : "items"} (kept in _trash).`,
+        undo: async () => {
+          await ipc.vaultSkillsRestore(moved);
+          await load();
+        },
+      });
       await load();
     } catch (e) {
       setErr(friendlyError(e));
@@ -1254,6 +1282,33 @@ export function SkillsView({
           >
             Select all in view ({vaultInView.length})
           </button>
+          {importSources.length > 0 && (
+            <select
+              className="px-2 py-1 rounded border bg-transparent text-xs max-w-[16rem]"
+              style={border}
+              aria-label="Select everything imported from a source"
+              value={bulkSource}
+              onChange={(e) => {
+                const src = e.target.value;
+                setBulkSource("");
+                if (!src) return;
+                setBulkSelected((cur) => {
+                  const next = { ...cur };
+                  for (const i of items) {
+                    if (i.source === "vault" && i.source_repo === src) next[`${i.kind}:${i.name}`] = true;
+                  }
+                  return next;
+                });
+              }}
+            >
+              <option value="">Select all from source…</option>
+              {importSources.map(([src, n]) => (
+                <option key={src} value={src}>
+                  {shortRepoLabel(src)} ({n})
+                </option>
+              ))}
+            </select>
+          )}
           <button
             type="button"
             className="px-2 py-1 rounded border"
@@ -1408,11 +1463,13 @@ export function SkillsView({
 
           {scanResult && (() => {
             const iq = importQuery.trim().toLowerCase();
+            const n = importCounts(scanResult.items);
+            const viewCands = scanResult.items.filter((c) => inView(c, importView));
             const matchingCands = iq
-              ? scanResult.items.filter((c) =>
+              ? viewCands.filter((c) =>
                   [c.name, c.description, c.tags.join(" "), c.rel_path].some((f) => f.toLowerCase().includes(iq)),
                 )
-              : scanResult.items;
+              : viewCands;
             const visibleCands = showAllScanned ? matchingCands : matchingCands.slice(0, 80);
             const selectedCount = scanResult.items.filter((c) => selectedImport[`${c.kind}:${c.name}`]).length;
             const selectWhere = (pred: (c: ipc.ImportCandidate) => boolean) => {
@@ -1465,17 +1522,21 @@ export function SkillsView({
                         type="button"
                         className="px-2 py-1 rounded border text-xs"
                         style={border}
-                        onClick={() => selectWhere((c) => c.safety_flags.length === 0 && (!c.already_in_vault || c.changed_from_vault))}
+                        title="Clean entries that are new, or updates to copies you have not edited"
+                        onClick={() => selectWhere(selectedByDefault)}
                       >
-                        Select clean
+                        Select new &amp; safe updates
                       </button>
                       <button
                         type="button"
                         className="px-2 py-1 rounded border text-xs"
                         style={border}
-                        onClick={() => selectWhere((c) => c.safety_flags.length === 0)}
+                        onClick={() => {
+                          const shown = new Set(matchingCands.map((c) => `${c.kind}:${c.name}`));
+                          selectWhere((c) => c.safety_flags.length === 0 && shown.has(`${c.kind}:${c.name}`));
+                        }}
                       >
-                        Select all clean ({scanResult.items.filter((c) => c.safety_flags.length === 0).length})
+                        Select clean in view ({matchingCands.filter((c) => c.safety_flags.length === 0).length})
                       </button>
                       <button
                         type="button"
@@ -1497,9 +1558,41 @@ export function SkillsView({
 
                     <div className="text-xs" style={dim}>
                       Found {scanResult.items.length} {scanResult.items.length === 1 ? "entry" : "entries"}
-                      {scanResult.commit ? ` at commit ${scanResult.commit}` : ""}
-                      {iq ? ` · showing ${matchingCands.length} matching` : ""}. Flagged entries are unchecked by default.
+                      {scanResult.commit ? ` at commit ${scanResult.commit}` : ""}: {n.new} new, {n.updates} changed, {n.known} already in your library
+                      {n.duplicates > 0 ? `, ${n.duplicates} duplicates` : ""}
+                      {iq ? ` · showing ${matchingCands.length} matching` : ""}. Only new entries and safe updates are ticked; flagged entries never are.
                     </div>
+                    <div className="flex flex-wrap gap-1.5 text-xs" role="group" aria-label="Show scanned entries">
+                      {(
+                        [
+                          ["attention", "Needs attention"],
+                          ["new", "New"],
+                          ["updates", "Changed"],
+                          ["known", "Already in library"],
+                          ["duplicates", "Duplicates"],
+                          ["all", "All"],
+                        ] as [ImportView, string][]
+                      ).map(([v, label]) => (
+                        <button
+                          key={v}
+                          type="button"
+                          aria-pressed={importView === v}
+                          className="px-2 py-1 rounded border"
+                          style={importView === v ? { ...border, background: "var(--accent-soft)", color: "var(--accent)", fontWeight: 600 } : border}
+                          onClick={() => {
+                            setImportView(v);
+                            setShowAllScanned(false);
+                          }}
+                        >
+                          {label} ({n[v]})
+                        </button>
+                      ))}
+                    </div>
+                    {matchingCands.length === 0 && (
+                      <p className="text-xs" style={dim}>
+                        {importView === "attention" ? "Nothing new here: everything in this source is already in your library." : "No entries in this view."}
+                      </p>
+                    )}
 
                     <div className="max-h-96 overflow-y-auto space-y-2 pr-1">
                       {visibleCands.map((cand) => {
@@ -1521,16 +1614,14 @@ export function SkillsView({
                                   <span className="px-1.5 py-0.5 rounded" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
                                     {kindLabel(cand.kind)}
                                   </span>
-                                  {cand.already_in_vault ? (
-                                    <span
-                                      className="px-1.5 py-0.5 rounded"
-                                      style={cand.changed_from_vault ? { background: "var(--warn-bg)", color: "var(--warn)" } : { background: "var(--bg-hover)", color: "var(--fg-dim)" }}
-                                    >
-                                      {cand.changed_from_vault ? "Update available" : "Up to date"}
-                                    </span>
-                                  ) : (
-                                    <span className="px-1.5 py-0.5 rounded" style={{ background: "var(--success-bg)", color: "var(--success)" }}>New</span>
-                                  )}
+                                  {(() => {
+                                    const b = statusBadge(cand, shortRepoLabel);
+                                    return (
+                                      <span className="px-1.5 py-0.5 rounded" style={TONE_STYLE[b.tone]} title={b.hint}>
+                                        {b.label}
+                                      </span>
+                                    );
+                                  })()}
                                   <span
                                     className="px-1.5 py-0.5 rounded"
                                     style={hasFlags ? { background: "var(--danger-bg, rgba(220,38,38,0.12))", color: "var(--danger)" } : { background: "var(--bg-hover)", color: "var(--fg-dim)" }}

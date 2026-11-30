@@ -434,8 +434,14 @@ export const vaultSkillRename = (kind: LibraryKind, oldName: string, newName: st
   invoke<LibraryItem>("vault_skill_rename", { kind, oldName, newName });
 export const vaultSkillDelete = (kind: LibraryKind, name: string) =>
   invoke<void>("vault_skill_delete", { kind, name });
+/** An entry a delete moved to the vault's `_trash/`; pass back to `vaultSkillsRestore` to undo. */
+export interface Trashed {
+  trash: string;
+  original: string;
+}
 export const vaultSkillsBulkDelete = (targets: [string, string][]) =>
-  invoke<number>("vault_skills_bulk_delete", { targets });
+  invoke<Trashed[]>("vault_skills_bulk_delete", { targets });
+export const vaultSkillsRestore = (items: Trashed[]) => invoke<number>("vault_skills_restore", { items });
 export const vaultSkillsBulkUpdate = (
   targets: [string, string][],
   category?: string | null,
@@ -479,6 +485,10 @@ export interface ImportCandidate {
   safety_flags: string[];
   already_in_vault: boolean;
   changed_from_vault: boolean;
+  /** new | duplicate | up-to-date | update | edited | conflict | changed | clash (see lib/importStatus.ts) */
+  status: string;
+  duplicate_of: string;
+  existing_source: string;
 }
 
 export interface ImportScanResult {

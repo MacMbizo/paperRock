@@ -1195,11 +1195,19 @@ fn vault_skill_rename(app: tauri::AppHandle, kind: String, old_name: String, new
 }
 
 #[tauri::command]
-async fn vault_skills_bulk_delete(app: tauri::AppHandle, targets: Vec<(String, String)>) -> Result<usize, String> {
+async fn vault_skills_bulk_delete(app: tauri::AppHandle, targets: Vec<(String, String)>) -> Result<Vec<library::Trashed>, String> {
     let vault = vault_of(&app)?;
     tauri::async_runtime::spawn_blocking(move || library::delete_vault_items_bulk(&vault, &targets))
         .await
         .map_err(|e| format!("bulk delete failed: {e}"))?
+}
+
+#[tauri::command]
+async fn vault_skills_restore(app: tauri::AppHandle, items: Vec<library::Trashed>) -> Result<usize, String> {
+    let vault = vault_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || library::restore_vault_items(&vault, &items))
+        .await
+        .map_err(|e| format!("restore failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1946,6 +1954,7 @@ pub fn run() {
             vault_skill_rename,
             vault_skill_delete,
             vault_skills_bulk_delete,
+            vault_skills_restore,
             vault_skills_bulk_update,
             memory_unlink_artifact,
             skills_synthesize,

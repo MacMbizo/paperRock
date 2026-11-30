@@ -302,6 +302,13 @@ pub struct ImportCandidate {
     pub safety_flags: Vec<String>,
     pub already_in_vault: bool,
     pub changed_from_vault: bool,
+    /// How this entry relates to the library, see [`import_status`]:
+    /// new | duplicate | up-to-date | update | edited | conflict | changed | clash
+    pub status: String,
+    /// `duplicate`: name of the library entry (or earlier entry in this scan) with the same instructions
+    pub duplicate_of: String,
+    /// `clash`: where the library entry with this name came from ("" = written or synthesized by you)
+    pub existing_source: String,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -492,6 +499,7 @@ fn walk_skill_packages(root: &Path, dir: &Path, out: &mut Vec<Item>) {
             created,
             revision: 1,
             argument_hint: if kind == "commands" { yaml_str(&fm, "argument-hint") } else { String::new() },
+            source_hash: String::new(),
         });
     }
 }
@@ -581,12 +589,22 @@ pub fn scan_source(vault: &Path, source: &str) -> Result<ImportScanResult, Strin
     };
 
     let found = discover_in_dir(&scan_dir);
+    let mut by_body: std::collections::HashMap<(String, String), String> = existing
+        .iter()
+        .map(|e| ((e.kind.clone(), library::body_fingerprint(&e.body)), e.name.clone()))
+        .collect();
     let items = found
         .into_iter()
         .map(|i| {
             let flags = safety_scan(&format!("{}\n{}\n{}", i.name, i.description, i.body));
             let cur = existing.iter().find(|e| e.kind == i.kind && e.name == i.name);
             let changed_from_vault = cur.is_some_and(|e| e.description != i.description || e.body.trim() != i.body.trim());
+            let body_key = (i.kind.clone(), library::body_fingerprint(&i.body));
+            let twin = by_body.get(&body_key).filter(|n| **n != i.name).cloned();
+            if cur.is_none() && twin.is_none() {
+                by_body.insert(body_key, i.name.clone());
+            }
+            let (status, duplicate_of, existing_source) = import_status(trimmed, &i, cur, twin);
             ImportCandidate {
                 kind: i.kind,
                 name: i.name,
@@ -600,6 +618,9 @@ pub fn scan_source(vault: &Path, source: &str) -> Result<ImportScanResult, Strin
                 safety_flags: flags,
                 already_in_vault: cur.is_some(),
                 changed_from_vault,
+                status: status.to_string(),
+                duplicate_of,
+                existing_source,
             }
         })
         .collect();
@@ -622,6 +643,50 @@ pub struct ImportFailure {
 pub struct ImportResult {
     pub imported: Vec<Item>,
     pub failed: Vec<ImportFailure>,
+}
+
+fn same_source(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        let s = s.trim().replace('\\', "/").to_lowercase();
+        let s = s.trim_end_matches('/');
+        s.strip_suffix(".git").unwrap_or(s).to_string()
+    };
+    norm(a) == norm(b)
+}
+
+/// Classify a scanned entry against the library so a rescan only highlights what needs attention:
+/// - `new`: not in the library; `duplicate`: same instructions already stored under `twin`'s name
+/// - `up-to-date`: identical to the library copy
+/// - `update`: changed upstream, library copy untouched since import (safe to take)
+/// - `edited`: you changed the library copy, upstream did not change (nothing to take)
+/// - `conflict`: both changed; `changed`: differs, but the import predates fingerprints so the cause is unknown
+/// - `clash`: the name belongs to an entry from another source, or to one you wrote; importing would replace it
+pub fn import_status(source: &str, cand: &Item, cur: Option<&Item>, twin: Option<String>) -> (&'static str, String, String) {
+    let Some(cur) = cur else {
+        return match twin {
+            Some(n) => ("duplicate", n, String::new()),
+            None => ("new", String::new(), String::new()),
+        };
+    };
+    let upstream = library::fingerprint(&cand.description, &cand.body);
+    let mine = library::fingerprint(&cur.description, &cur.body);
+    if upstream == mine {
+        return ("up-to-date", String::new(), String::new());
+    }
+    let imported = matches!(cur.origin.as_str(), "imported" | "repo-import");
+    if !imported || (!cur.source_repo.is_empty() && !same_source(&cur.source_repo, source)) {
+        return ("clash", String::new(), if imported { cur.source_repo.clone() } else { String::new() });
+    }
+    let status = if cur.source_hash.is_empty() {
+        "changed"
+    } else if cur.source_hash == upstream {
+        "edited"
+    } else if cur.source_hash == mine {
+        "update"
+    } else {
+        "conflict"
+    };
+    (status, String::new(), String::new())
 }
 
 /// Save selected imported skills/agents into the central vault with provenance metadata, capturing per-item errors and committing once.
@@ -652,7 +717,13 @@ pub fn import_items(vault: &Path, items: Vec<ImportRequestItem>) -> Result<Impor
             false,
             Some(&item.argument_hint),
         ) {
-            Ok(out) => imported.push(out),
+            Ok(mut out) => {
+                let hash = library::fingerprint(&item.description, &item.body);
+                if library::set_source_hash(vault, &out.kind, &out.name, &hash).is_ok() {
+                    out.source_hash = hash;
+                }
+                imported.push(out)
+            }
             Err(reason) => failed.push(ImportFailure { name: item.name, reason }),
         }
     }
@@ -762,6 +833,7 @@ mod tests {
             created: String::new(),
             revision: 1,
             argument_hint: String::new(),
+            source_hash: String::new(),
         };
 
         let payload = json!({
@@ -817,6 +889,82 @@ mod tests {
         assert!(validate_git_url("--upload-pack=evil").is_err());
         assert!(validate_git_url("file:///tmp/repo").is_err());
         assert!(validate_git_url("https://bad url/with spaces").is_err());
+    }
+
+    #[test]
+    fn rescan_classifies_entries_so_only_new_and_safe_updates_stand_out() {
+        let root = tmp("rescan-status");
+        let v = root.join("vault");
+        let repo = root.join("repo");
+        let other = root.join("other-repo");
+        memory::init_vault(&v).unwrap();
+        let skill = |dir: &Path, name: &str, desc: &str, body: &str| {
+            fs::create_dir_all(dir.join("skills").join(name)).unwrap();
+            fs::write(dir.join("skills").join(name).join("SKILL.md"), format!("---\nname: {name}\ndescription: {desc}\n---\n{body}")).unwrap();
+        };
+        let src = repo.to_string_lossy().to_string();
+        let status_of = |scan: &ImportScanResult, name: &str| {
+            let c = scan.items.iter().find(|c| c.name == name).unwrap();
+            (c.status.clone(), c.duplicate_of.clone(), c.existing_source.clone())
+        };
+        for n in ["alpha", "beta", "gamma", "delta"] {
+            skill(&repo, n, &format!("{n} skill"), &format!("Do {n} things."));
+        }
+        // first scan: everything is new; import all of it
+        let first = scan_source(&v, &src).unwrap();
+        assert!(first.items.iter().all(|c| c.status == "new"));
+        let all: Vec<ImportRequestItem> = first
+            .items
+            .iter()
+            .map(|c| ImportRequestItem {
+                kind: c.kind.clone(),
+                name: c.name.clone(),
+                description: c.description.clone(),
+                tools: vec![],
+                model: String::new(),
+                tags: vec![],
+                body: c.body.clone(),
+                source_repo: src.clone(),
+                source_commit: String::new(),
+                argument_hint: String::new(),
+            })
+            .collect();
+        let res = import_items(&v, all).unwrap();
+        assert!(res.imported.iter().all(|i| !i.source_hash.is_empty()));
+
+        // rescan without changes: nothing to highlight
+        let again = scan_source(&v, &format!("{src}/")).unwrap();
+        assert!(again.items.iter().all(|c| c.status == "up-to-date"), "{:?}", again.items.iter().map(|c| &c.status).collect::<Vec<_>>());
+
+        // beta changes upstream only -> update; gamma edited by me only -> edited; delta changed on both sides -> conflict
+        skill(&repo, "beta", "beta skill", "Do beta things, better.");
+        let lib = library::scan_vault(&v);
+        let mine = |n: &str| lib.iter().find(|i| i.name == n).unwrap().clone();
+        for (n, body) in [("gamma", "My own gamma steps."), ("delta", "My own delta steps.")] {
+            let g = mine(n);
+            library::save_vault_item_full(&v, "skills", n, &g.description, body, &[], "", &[], &g.origin, &g.source_repo, "", "", false, None).unwrap();
+        }
+        skill(&repo, "delta", "delta skill", "Upstream delta steps.");
+        // a new entry, and a copy of alpha under another name
+        skill(&repo, "epsilon", "epsilon skill", "Do epsilon things.");
+        skill(&repo, "alpha-copy", "alpha skill", "Do  alpha\nthings.");
+        let scan = scan_source(&v, &src).unwrap();
+        assert_eq!(status_of(&scan, "alpha").0, "up-to-date");
+        assert_eq!(status_of(&scan, "beta").0, "update");
+        assert_eq!(status_of(&scan, "gamma").0, "edited");
+        assert_eq!(status_of(&scan, "delta").0, "conflict");
+        assert_eq!(status_of(&scan, "epsilon").0, "new");
+        assert_eq!(status_of(&scan, "alpha-copy"), ("duplicate".into(), "alpha".into(), String::new()));
+        // gamma keeps its fingerprint through my edit
+        assert!(!mine("gamma").source_hash.is_empty());
+
+        // another repo with a different "beta" -> clash, naming where the library copy came from
+        skill(&other, "beta", "beta skill", "A different beta.");
+        let o = scan_source(&v, &other.to_string_lossy()).unwrap();
+        let (st, _, from) = status_of(&o, "beta");
+        assert_eq!(st, "clash");
+        assert!(same_source(&from, &src));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -910,6 +1058,23 @@ mod tests {
         }
         let flagged = items.iter().filter(|i| !safety_scan(&format!("{}\n{}\n{}", i.name, i.description, i.body)).is_empty()).count();
         println!("with safety warnings: {flagged}");
+    }
+
+    /// Read-only rescan statuses against a real vault:
+    /// `PAPERROCK_VAULT=C:/Users/Mac/paperRock-memory PAPERROCK_SCAN_DIR=C:/Prj/agent-skills cargo test --lib live_rescan -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_rescan() {
+        let (Ok(vault), Ok(dir)) = (std::env::var("PAPERROCK_VAULT"), std::env::var("PAPERROCK_SCAN_DIR")) else { return };
+        let res = scan_source(Path::new(&vault), &dir).unwrap();
+        let mut by: std::collections::BTreeMap<&str, usize> = Default::default();
+        for c in &res.items {
+            *by.entry(c.status.as_str()).or_default() += 1;
+        }
+        println!("{} entries: {by:?}", res.items.len());
+        for c in res.items.iter().filter(|c| c.status == "duplicate" || c.status == "clash").take(8) {
+            println!("  {} {}:{} dup_of={} from={}", c.status, c.kind, c.name, c.duplicate_of, c.existing_source);
+        }
     }
 
     #[test]

@@ -30,6 +30,23 @@ pub struct Item {
     pub revision: u32,
     /// Slash commands only: the `argument-hint` shown by Claude Code (e.g. "[path]").
     pub argument_hint: String,
+    /// Imported items: [`fingerprint`] of the upstream text when it was last imported. Lets a rescan tell
+    /// "changed upstream" from "edited by you". Empty for items not imported (or imported before this existed).
+    pub source_hash: String,
+}
+
+/// Content fingerprint of a library entry (description + instructions), insensitive to whitespace layout.
+pub fn fingerprint(description: &str, body: &str) -> String {
+    crate::claude::hash(&format!("{}\u{1f}{}", squash(description), squash(body)))
+}
+
+/// Fingerprint of the instructions only: finds the same entry stored under another name.
+pub fn body_fingerprint(body: &str) -> String {
+    crate::claude::hash(&squash(body))
+}
+
+fn squash(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Library item kinds: skills (`SKILL.md` packages), agents (role definitions) and slash commands.
@@ -276,6 +293,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<Item>) {
                 created,
                 revision,
                 argument_hint: str_of(&fm, "argument-hint"),
+                source_hash: str_of(&fm, "source_hash"),
             });
         }
     }
@@ -349,6 +367,7 @@ fn parse_vault_entry(vault: &Path, kind: &str, file_path: &Path, fallback_name: 
         created,
         revision: u32_of(&fm, "revision"),
         argument_hint: str_of(&fm, "argument-hint"),
+                source_hash: str_of(&fm, "source_hash"),
     })
 }
 
@@ -644,6 +663,10 @@ pub(crate) fn write_vault_item_ext(
     if !clean_commit.is_empty() {
         fm.insert(Value::String("source_commit".into()), Value::String(clean_commit.clone()));
     }
+    let source_hash = existing.as_ref().map(|e| e.source_hash.clone()).unwrap_or_default();
+    if !source_hash.is_empty() {
+        fm.insert(Value::String("source_hash".into()), Value::String(source_hash.clone()));
+    }
     let yaml = serde_yaml::to_string(&Value::Mapping(fm)).map_err(|e| e.to_string())?;
     let content = format!("---\n{yaml}---\n\n{clean_body}\n");
 
@@ -698,10 +721,25 @@ pub(crate) fn write_vault_item_ext(
         created,
         revision,
         argument_hint: clean_hint,
+        source_hash,
     })
 }
 
-fn trash_vault_item_no_snapshot(vault: &Path, kind: &str, name: &str) -> Result<(), String> {
+/// Record the upstream fingerprint on an imported vault item (frontmatter `source_hash`); the rest of the file is kept.
+pub(crate) fn set_source_hash(vault: &Path, kind: &str, name: &str, hash: &str) -> Result<(), String> {
+    let item = scan_vault(vault)
+        .into_iter()
+        .find(|i| i.kind == kind && i.name == name)
+        .ok_or_else(|| format!("no vault {kind} named \"{name}\""))?;
+    let path = vault.join(&item.path);
+    let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let (mut fm, body) = split_frontmatter(&text);
+    fm.insert(Value::String("source_hash".into()), Value::String(hash.to_string()));
+    let yaml = serde_yaml::to_string(&Value::Mapping(fm)).map_err(|e| e.to_string())?;
+    write_atomic_md(&path, &format!("---\n{yaml}---\n\n{}\n", body.trim()))
+}
+
+fn trash_vault_item_no_snapshot(vault: &Path, kind: &str, name: &str) -> Result<Trashed, String> {
     if !is_kind(kind) {
         return Err(KIND_ERROR.into());
     }
@@ -731,7 +769,9 @@ fn trash_vault_item_no_snapshot(vault: &Path, kind: &str, name: &str) -> Result<
         dest = trash_dir.join(format!("{base}-{n}"));
         n += 1;
     }
-    fs::rename(&src, &dest).map_err(|e| e.to_string())
+    let original = crate::rel_string(vault, &src).replace('\\', "/");
+    fs::rename(&src, &dest).map_err(|e| e.to_string())?;
+    Ok(Trashed { trash: dest.file_name().unwrap_or_default().to_string_lossy().to_string(), original })
 }
 
 /// Move a vault skill or agent into `<vault>/_trash/` (recoverable via filesystem or git).
@@ -743,21 +783,66 @@ pub fn delete_vault_item(vault: &Path, kind: &str, name: &str) -> Result<(), Str
     Ok(())
 }
 
-/// Move many vault skills/agents into `<vault>/_trash/` with a single git commit.
-pub fn delete_vault_items_bulk(vault: &Path, targets: &[(String, String)]) -> Result<usize, String> {
-    if targets.is_empty() {
-        return Ok(0);
-    }
-    let mut removed = 0usize;
+/// One library entry moved to `_trash/` by a delete: enough to put it back.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Trashed {
+    /// Folder or file name inside `<vault>/_trash/`
+    pub trash: String,
+    /// Original vault-relative path, `/`-separated (e.g. `skills/pdf`, `agents/reviewer.md`, `skills/synthesized/x`)
+    pub original: String,
+}
+
+/// Move many vault skills/agents/commands into `<vault>/_trash/` with a single git commit.
+/// Returns what was moved so the caller can offer Undo ([`restore_vault_items`]).
+pub fn delete_vault_items_bulk(vault: &Path, targets: &[(String, String)]) -> Result<Vec<Trashed>, String> {
+    let mut moved = vec![];
     for (kind, name) in targets {
-        if trash_vault_item_no_snapshot(vault, kind, name).is_ok() {
-            removed += 1;
+        if let Ok(t) = trash_vault_item_no_snapshot(vault, kind, name) {
+            moved.push(t);
         }
     }
-    if removed > 0 && vault.join(".git").exists() {
-        let _ = crate::git::snapshot(vault, &format!("library: remove {removed} items"));
+    if !moved.is_empty() && vault.join(".git").exists() {
+        let _ = crate::git::snapshot(vault, &format!("library: remove {} items", moved.len()));
     }
-    Ok(removed)
+    Ok(moved)
+}
+
+/// A path a library entry may live at: `<kind>/<name>`, `<kind>/<name>.md` or `skills/synthesized/<name>`.
+fn valid_library_path(original: &str) -> bool {
+    let parts: Vec<&str> = original.split('/').collect();
+    let leaf_ok = |s: &str| valid_name(s.strip_suffix(".md").unwrap_or(s));
+    match parts.as_slice() {
+        [kind, leaf] => is_kind(kind) && leaf_ok(leaf),
+        ["skills", "synthesized", leaf] => valid_name(leaf),
+        _ => false,
+    }
+}
+
+/// Undo a delete: move entries back from `_trash/` to where they were. Skips anything whose original
+/// place is taken again or whose paths do not look like library entries. One git commit.
+pub fn restore_vault_items(vault: &Path, items: &[Trashed]) -> Result<usize, String> {
+    let mut restored = 0usize;
+    for t in items {
+        let trash_ok = t.trash.starts_with("library-") && !t.trash.contains(['/', '\\']) && !t.trash.contains("..");
+        if !trash_ok || !valid_library_path(&t.original) {
+            continue;
+        }
+        let src = vault.join("_trash").join(&t.trash);
+        let dest = t.original.split('/').fold(vault.to_path_buf(), |p, c| p.join(c));
+        if !src.exists() || dest.exists() {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        if fs::rename(&src, &dest).is_ok() {
+            restored += 1;
+        }
+    }
+    if restored > 0 && vault.join(".git").exists() {
+        let _ = crate::git::snapshot(vault, &format!("library: restore {restored} items"));
+    }
+    Ok(restored)
 }
 
 /// Bulk-update explicit category and/or pinned state on many vault items with one git commit.
@@ -1221,6 +1306,7 @@ mod tests {
             created: String::new(),
             revision: 1,
             argument_hint: String::new(),
+            source_hash: String::new(),
         };
         let t = instructions(&skill, Some("  merge two files "));
         assert!(t.starts_with("Follow the skill \"pdf\"") && t.contains("When to use: PDFs") && t.ends_with("Task: merge two files"));
@@ -1389,9 +1475,17 @@ mod tests {
         let after = scan_vault(&v);
         assert!(after.iter().all(|i| i.category == "Architecture & Review" && i.pinned));
 
-        // Bulk delete
-        assert_eq!(delete_vault_items_bulk(&v, &targets).unwrap(), 2);
+        // Bulk delete, then undo it
+        let moved = delete_vault_items_bulk(&v, &targets).unwrap();
+        assert_eq!(moved.len(), 2);
+        assert!(moved.iter().all(|t| t.original.starts_with("skills/") && t.trash.starts_with("library-skills-")));
         assert!(scan_vault(&v).is_empty());
+        let evil = Trashed { trash: "../x".into(), original: "../../outside".into() };
+        assert_eq!(restore_vault_items(&v, &[evil]).unwrap(), 0);
+        assert_eq!(restore_vault_items(&v, &moved).unwrap(), 2);
+        assert_eq!(scan_vault(&v).len(), 2);
+        // restoring again is a no-op (already back in place)
+        assert_eq!(restore_vault_items(&v, &moved).unwrap(), 0);
 
         let _ = fs::remove_dir_all(&root);
     }
