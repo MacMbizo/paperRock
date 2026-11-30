@@ -111,7 +111,7 @@ export function Collection({ dir }: { dir: string }) {
   const groupField = schema.fields.find((f) => f.key === schema.groupBy && f.type === "select");
 
   return (
-    <div className="px-8 py-8">
+    <div className="px-4 py-5 md:px-8 md:py-8">
       <div className="flex items-center gap-3 mb-4">
         <h1 className="text-2xl font-bold">{schema.name}</h1>
         <span style={dim}>{rows.length} notes</span>

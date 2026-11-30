@@ -90,7 +90,7 @@ export function BatchOrganise({ dir }: { dir: string }) {
   const ready = items.filter((i) => i.proposal && changes(i.data, i.proposal).length > 0);
 
   return (
-    <div className="px-8 py-8 max-w-4xl">
+    <div className="px-4 py-5 md:px-8 md:py-8 max-w-4xl">
       <h1 className="text-2xl font-bold mb-1">Organise “{dir}”</h1>
       <p className="text-sm mb-4" style={dim}>
         Suggestions are generated for each note; nothing is written until you review and press Apply.

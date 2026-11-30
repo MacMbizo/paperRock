@@ -498,7 +498,7 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
   const decisions = listing ? listing.saved.filter((m) => m.mtype === "decision") : [];
 
   return (
-    <div className="max-w-5xl mx-auto px-8 py-8">
+    <div className="max-w-5xl mx-auto px-4 py-5 md:px-8 md:py-8">
       <div className="flex flex-wrap items-center gap-3 mb-4 pb-3 border-b" style={border}>
         {!sidebarOpen && !notesEnabled && (
           <IconButton icon="panelLeft" size={16} label="Show sidebar (Ctrl+\)" onClick={toggleSidebar} />

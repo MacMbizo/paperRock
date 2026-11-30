@@ -38,7 +38,7 @@ export function GraphView() {
   const orphans = graph.nodes.filter((n) => !degree.has(n)).length;
 
   return (
-    <div className="px-8 py-8">
+    <div className="px-4 py-5 md:px-8 md:py-8">
       <h1 className="text-2xl font-bold mb-1">Graph</h1>
       <p className="text-sm mb-3" style={dim}>
         {graph.nodes.length} notes · {graph.edges.length} links · {orphans} unlinked · {graph.broken.length} broken. Click a note to open it.

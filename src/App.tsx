@@ -25,6 +25,7 @@ import type { TreeNode, WorkspaceChanged } from "./lib/ipc";
 import { DEFAULT_SIDEBAR_WIDTH } from "./lib/layout";
 import { extractOutline, wordStats } from "./lib/outline";
 import { useDismiss } from "./lib/useDismiss";
+import { useNarrow } from "./lib/useNarrow";
 
 function hasSchema(nodes: TreeNode[], path: string): boolean {
   for (const n of nodes) {
@@ -83,6 +84,29 @@ export default function App() {
   const [outlineOpen, setOutlineOpen] = useState(false);
   const outlineRef = useDismiss(outlineOpen, () => setOutlineOpen(false));
   const sidebarDragging = useRef(false);
+  const narrow = useNarrow();
+  const memoryTab = useStore((s) => s.memoryTab);
+  const openBeforeNarrow = useRef(false);
+
+  // Narrow window: close the sidebar on the way in (remembering whether it was open) and restore it on the way out,
+  // so the saved layout isn't changed just by resizing.
+  useEffect(() => {
+    const s = useStore.getState();
+    if (narrow) {
+      openBeforeNarrow.current = s.sidebarOpen;
+      if (s.sidebarOpen) s.toggleSidebar();
+    } else if (openBeforeNarrow.current && !s.sidebarOpen) {
+      openBeforeNarrow.current = false;
+      s.toggleSidebar();
+    }
+  }, [narrow]);
+
+  // Narrow window: picking something in the floating sidebar closes it.
+  useEffect(() => {
+    const s = useStore.getState();
+    if (narrow && s.sidebarOpen) s.toggleSidebar();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only react to navigation, not to the sidebar opening
+  }, [current, collection, batch, graph, askOpen, memoryOpen, memoryTab]);
 
   useEffect(() => {
     void initWorkspace();
@@ -166,7 +190,16 @@ export default function App() {
 
   return (
     <div className="flex h-full">
-      {sidebarOpen && (
+      {sidebarOpen && narrow && (
+        <>
+          {/* Narrow window: the sidebar floats over the content; click outside or press Esc to close. */}
+          <div className="fixed inset-0 z-30 bg-black/30" aria-hidden="true" onClick={toggleSidebar} />
+          <div className="fixed inset-y-0 left-0 z-40 flex shadow-xl" onKeyDown={(e) => e.key === "Escape" && toggleSidebar()}>
+            <Sidebar width={Math.min(sidebarWidth, 300)} />
+          </div>
+        </>
+      )}
+      {sidebarOpen && !narrow && (
         <>
           <Sidebar width={sidebarWidth} />
           <div
@@ -217,7 +250,7 @@ export default function App() {
                 Select or create a note.
               </div>
             ) : (
-              <div className="max-w-3xl mx-auto px-10 py-10">
+              <div className="max-w-3xl mx-auto px-4 py-6 md:px-10 md:py-10">
                 <div className="flex flex-wrap items-center gap-2 mb-5 pb-2 border-b" style={{ borderColor: "var(--border)" }}>
                   <div className="flex items-center gap-1.5 min-w-0 text-xs" style={{ color: "var(--fg-dim)" }}>
                     {parent && (
@@ -382,7 +415,7 @@ export default function App() {
               </div>
             )}
           </main>
-          {notesEnabled && workspace && split && <SplitPane key={split} path={split} />}
+          {notesEnabled && workspace && split && !narrow && <SplitPane key={split} path={split} />}
         </div>
       </div>
       <CommandPalette />

@@ -88,7 +88,7 @@ export function AskNotes({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-8 py-8">
+    <div className="max-w-4xl mx-auto px-4 py-5 md:px-8 md:py-8">
       <div className="flex flex-wrap items-center gap-3 mb-4 pb-3 border-b" style={{ borderColor: "var(--border)" }}>
         <div>
           <h1 className="text-2xl font-bold">Ask your notes</h1>
