@@ -215,17 +215,23 @@ function Table({
 }) {
   const columns = [{ key: "_title", label: "Name" }, ...schema.fields.map((f) => ({ key: f.key, label: f.key + (f.required ? " *" : "") }))];
   return (
-    <table className="w-full text-sm border-collapse">
+    <table className="w-full text-sm border-collapse" aria-label="Collection notes">
       <thead>
         <tr className="border-b" style={{ borderColor: "var(--border)" }}>
           {columns.map((c) => (
             <th
               key={c.key}
-              className="text-left font-medium px-2 py-1.5 cursor-pointer select-none whitespace-nowrap"
+              className="text-left font-medium px-2 py-1.5 select-none whitespace-nowrap"
               style={dim}
-              onClick={() => setSort(sort?.key === c.key ? (sort.dir === 1 ? { key: c.key, dir: -1 } : null) : { key: c.key, dir: 1 })}
+              aria-sort={sort?.key === c.key ? (sort.dir === 1 ? "ascending" : "descending") : "none"}
             >
-              {c.label} {sort?.key === c.key ? (sort.dir === 1 ? "↑" : "↓") : ""}
+              <button
+                type="button"
+                className="font-medium"
+                onClick={() => setSort(sort?.key === c.key ? (sort.dir === 1 ? { key: c.key, dir: -1 } : null) : { key: c.key, dir: 1 })}
+              >
+                {c.label} {sort?.key === c.key ? (sort.dir === 1 ? "↑" : "↓") : ""}
+              </button>
             </th>
           ))}
         </tr>
@@ -235,8 +241,10 @@ function Table({
           const bad = problems(schema, r.data);
           return (
             <tr key={r.path} className="border-b hover:bg-[var(--bg-hover)]" style={{ borderColor: "var(--border)" }}>
-              <td className="px-2 py-1 cursor-pointer font-medium" onClick={() => onOpen(r.path)}>
-                {r.title}
+              <td className="px-2 py-1 font-medium">
+                <button type="button" className="text-left hover:underline" onClick={() => onOpen(r.path)}>
+                  {r.title}
+                </button>
               </td>
               {schema.fields.map((f) => (
                 <td
@@ -258,12 +266,12 @@ function Table({
 
 function Cell({ field, value, onChange }: { field: Field; value: unknown; onChange: (v: unknown) => void }) {
   if (field.type === "checkbox") {
-    return <input type="checkbox" checked={value === true} onChange={(e) => onChange(e.target.checked)} />;
+    return <input type="checkbox" aria-label={field.key} checked={value === true} onChange={(e) => onChange(e.target.checked)} />;
   }
   if (field.type === "select") {
     const cur = display(value);
     return (
-      <select className="bg-transparent outline-none" value={cur} onChange={(e) => onChange(e.target.value)}>
+      <select aria-label={field.key} className="bg-transparent outline-none" value={cur} onChange={(e) => onChange(e.target.value)}>
         {!field.options?.includes(cur) && <option value={cur}>{cur}</option>}
         {field.options?.map((o) => (
           <option key={o} value={o}>
@@ -281,6 +289,7 @@ function TextCell({ field, value, onCommit }: { field: Field; value: string; onC
   const [v, setV] = useState(value);
   return (
     <input
+      aria-label={field.key}
       className="w-full bg-transparent outline-none"
       type={field.type === "date" ? "date" : "text"}
       value={v}

@@ -570,9 +570,9 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
                 <div className="mb-3 p-2.5 rounded text-sm" style={{ background: "var(--bg-hover)" }}>Watch-outs changed: <strong>{digest.always.join(", ")}</strong></div>
               )}
               {changed.length === 0 && <p className="text-sm" style={dim}>No changes since your last review.</p>}
-              {digest.new.length > 0 && <h3 className="text-xs font-semibold uppercase mt-2 mb-1" style={dim}>New</h3>}
+              {digest.new.length > 0 && <h2 className="text-xs font-semibold uppercase mt-2 mb-1" style={dim}>New</h2>}
               {digest.new.map((m) => card(m, false))}
-              {digest.updated.length > 0 && <h3 className="text-xs font-semibold uppercase mt-2 mb-1" style={dim}>Updated</h3>}
+              {digest.updated.length > 0 && <h2 className="text-xs font-semibold uppercase mt-2 mb-1" style={dim}>Updated</h2>}
               {digest.updated.map((m) => card(m, false))}
               {changed.length > 0 && (
                 <button type="button" className={secondary + " mt-2"} style={border} onClick={async () => { await ipc.memoryMarkReviewed(); setOpenKey(null); showToast({ text: "Marked as reviewed." }); void load(); }}>
@@ -665,7 +665,7 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
               {listing.saved.length === 0 && <p className="text-sm" style={dim}>No memories yet. Agents add them over MCP, or import from Claude Code in Settings.</p>}
               {groupByType(listing.saved.filter((m) => matchesQuery(m, query))).map((g) => (
                 <div key={g.type} className="mb-3">
-                  <h3 className="text-xs font-semibold uppercase mb-1" style={dim}>{g.label}</h3>
+                  <h2 className="text-xs font-semibold uppercase mb-1" style={dim}>{g.label}</h2>
                   {g.items.map((m) => card(m, false))}
                 </div>
               ))}

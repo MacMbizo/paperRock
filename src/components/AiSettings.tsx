@@ -77,14 +77,14 @@ export function AiSettings({ view }: { view: "ai" | "search" }) {
 
   const modelField =
     models.length > 0 ? (
-      <select className={input} style={border} value={model} onChange={(e) => setS(withModel(s, e.target.value))}>
+      <select id="ai-model" className={input} style={border} value={model} onChange={(e) => setS(withModel(s, e.target.value))}>
         {!models.includes(model) && <option value={model}>{model} (not in list)</option>}
         {models.map((m) => (
           <option key={m} value={m}>{m}</option>
         ))}
       </select>
     ) : (
-      <input className={input} style={border} value={model} onChange={(e) => setS(withModel(s, e.target.value))} placeholder="model id" />
+      <input id="ai-model" className={input} style={border} value={model} onChange={(e) => setS(withModel(s, e.target.value))} placeholder="model id" />
     );
 
   return (
@@ -94,8 +94,8 @@ export function AiSettings({ view }: { view: "ai" | "search" }) {
         <h3 className="font-semibold mb-1">AI provider</h3>
         <p className="text-xs mb-3" style={dim}>Used for summaries, tags, and batch organising. Note text is sent to the selected service when you ask for suggestions.</p>
 
-        <label className="text-xs" style={dim}>Provider</label>
-        <select className={input + " mb-3"} style={border} value={s.provider} onChange={(e) => setS({ ...s, provider: e.target.value as ipc.AiSettings["provider"] })}>
+        <label htmlFor="ai-provider" className="text-xs" style={dim}>Provider</label>
+        <select id="ai-provider" className={input + " mb-3"} style={border} value={s.provider} onChange={(e) => setS({ ...s, provider: e.target.value as ipc.AiSettings["provider"] })}>
           {(Object.keys(PROVIDER_LABEL) as ipc.AiSettings["provider"][]).map((p) => (
             <option key={p} value={p}>{PROVIDER_LABEL[p]}</option>
           ))}
@@ -103,8 +103,9 @@ export function AiSettings({ view }: { view: "ai" | "search" }) {
 
         {s.provider === "openai" && (
           <>
-            <label className="text-xs" style={dim}>Service</label>
+            <label htmlFor="ai-service" className="text-xs" style={dim}>Service</label>
             <select
+              id="ai-service"
               className={input + " mb-2"}
               style={border}
               value={presetFor(s.openai_url)}
@@ -118,20 +119,20 @@ export function AiSettings({ view }: { view: "ai" | "search" }) {
               ))}
               <option>Custom</option>
             </select>
-            <label className="text-xs" style={dim}>Base URL (any OpenAI-compatible API)</label>
-            <input className={input + " mb-3"} style={border} value={s.openai_url} onChange={(e) => setS({ ...s, openai_url: e.target.value })} />
+            <label htmlFor="ai-openai-url" className="text-xs" style={dim}>Base URL (any OpenAI-compatible API)</label>
+            <input id="ai-openai-url" className={input + " mb-3"} style={border} value={s.openai_url} onChange={(e) => setS({ ...s, openai_url: e.target.value })} />
           </>
         )}
 
         {s.provider === "ollama" && (
           <>
-            <label className="text-xs" style={dim}>Ollama URL</label>
-            <input className={input + " mb-3"} style={border} value={s.ollama_url} onChange={(e) => setS({ ...s, ollama_url: e.target.value })} />
+            <label htmlFor="ai-ollama-url" className="text-xs" style={dim}>Ollama URL</label>
+            <input id="ai-ollama-url" className={input + " mb-3"} style={border} value={s.ollama_url} onChange={(e) => setS({ ...s, ollama_url: e.target.value })} />
           </>
         )}
 
         <div className="flex items-center gap-2">
-          <label className="text-xs flex-1" style={dim}>
+          <label htmlFor="ai-model" className="text-xs flex-1" style={dim}>
             Model {s.provider === "ollama" ? "(installed in Ollama)" : models.length ? `(${models.length} available)` : ""}
           </label>
           <button className="text-xs underline disabled:opacity-50" disabled={loading || (s.provider !== "ollama" && !hasKey)} onClick={() => loadModels(s)}>
@@ -145,10 +146,10 @@ export function AiSettings({ view }: { view: "ai" | "search" }) {
 
         {s.provider !== "ollama" && (
           <>
-            <label className="text-xs" style={dim}>
+            <label htmlFor="ai-api-key" className="text-xs" style={dim}>
               API key {hasKey ? "(stored in Windows Credential Manager — leave blank to keep)" : "(not set)"}
             </label>
-            <input className={input + " mb-1"} style={border} type="password" placeholder="paste key" value={key} onChange={(e) => setKey(e.target.value)} />
+            <input id="ai-api-key" className={input + " mb-1"} style={border} type="password" placeholder="paste key" value={key} onChange={(e) => setKey(e.target.value)} />
             <p className="text-xs mb-3" style={dim}>
               Keys are kept by the app backend only (one per service).{s.provider === "gemini" && <> You can also set <code>GEMINI_API_KEY</code> in your environment.</>}
             </p>

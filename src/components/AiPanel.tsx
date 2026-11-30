@@ -89,7 +89,7 @@ export function AiPanel({ notePath, onClose }: { notePath: string; onClose?: () 
           <span className="text-xs" style={{ color: "var(--fg-dim)" }}>
             {PROVIDER_LABEL[settings.provider]} ·{" "}
             {models.length > 0 ? (
-              <select className="bg-transparent outline-none" value={activeModel(settings)} onChange={(e) => pickModel(e.target.value)} disabled={busy}>
+              <select aria-label="Model" className="bg-transparent outline-none" value={activeModel(settings)} onChange={(e) => pickModel(e.target.value)} disabled={busy}>
                 {!models.includes(activeModel(settings)) && <option value={activeModel(settings)}>{activeModel(settings)}</option>}
                 {models.map((m) => (
                   <option key={m} value={m}>{m}</option>
