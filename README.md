@@ -62,9 +62,10 @@ flowchart LR
 - **Git Repo & Local Folder Importer**: Batch-scan repositories or local directories for `SKILL.md`, `AGENT.md`, and `_schema.yaml` collections, run an automatic safety scan for secrets/prompt-injection/remote pipe risks, track upstream commit SHAs, and check for updates.
 - **Structured Management at Scale**: Automatic classification into 10 domain categories (`UI & Design`, `AI & Agents`, `Backend & APIs`, `Architecture & Review`, `Testing & QA`, `Security & Compliance`, `DevOps & Cloud`, `Data & Research`, `Product & Marketing`, `General`), pinning (`★`), slug rename with automatic memory link rewriting, and bulk operations.
 
-### Engineering Hub & Cross-System Workflow Recipes
-- **Three-Layer Architecture**: **Skills tab** (`skills/`, `agents/`, `commands/`) holds atomic, editable playbooks you own, pin (`★`), or synthesize (`✦`). **Hub tab** (`hub/` + `_cache/repos/`) indexes external Git repos & multi-file toolkits (`Skill repo`, `Reference specs`, `Component / Motion lib`, `CLI / Tool` across TypeScript/React, OpenAPI, Rust, Python, Go, Docker/Terraform) with `stack_locked` protection and 1-click **Promote to Skills**. **Workflow Recipes** (`hub/_recipes.yaml`) chain both Hub toolkits and Vault playbooks into ordered pipelines routed over MCP via **`hub_plan(task)`**.
-- **AI Organize & Recipes**: One click lets your configured model (Ollama, Gemini, Claude, or OpenAI) group unlocked repos into any new domain stack and synthesize cross-system recipes in a preview-and-approve diff.
+### Unified Toolbox (Skills, Agents, Commands, Toolkits & Recipes)
+- **Zero-Friction Smart Ingest (`hub_smart_ingest`)**: Drop any GitHub URL, video link list, or local folder into **+ Add repos / links / folder**. paperRock automatically inspects each source: standalone `SKILL.md` / `AGENT.md` / `/command` packs are safety-scanned and auto-sorted per item into their matching domain stacks (`UI & Design`, `Data & Research`, `Security & Compliance`, `Backend & APIs`, etc.), while multi-file component libraries, `DESIGN.md` specs, and CLI/3D/motion repos are cached as Toolkits.
+- **One Shared Taxonomy & Two Clarity Tiers**: The unified **Toolbox** tab organizes Playbooks (`skills/`, `agents/`, `commands/`), external Toolkits (`hub/` + `_cache/repos/`), and cross-system Workflow Recipes (`hub/_recipes.yaml`) under the same domain stacks. Connected AIs see only **Active upfront (`★` / `✦`)** items at session start while routing across everything on demand via **`hub_plan(task)`**, **`list_library`**, and **`hub_get`**.
+- **AI Organize, Stack Locks & 1-Click Promote**: Lock any custom stack (`stack_locked`), let AI Organize & Recipes group unlocked repos into any new domain and draft cross-system pipelines, or promote any cached Hub markdown sub-item straight into your editable Skills bank.
 
 ### Multi-IDE Continuity & Governance
 - **Universal Multi-IDE MCP Setup Hub**: Inspects and configures 8 clients in one click with one-time `.paperrock-backup` safety backups and atomic writes.
@@ -160,7 +161,7 @@ npm run tauri dev
 ### Run Verification Suite
 
 ```bash
-# Rust unit tests (153 tests across memory, library, hub, mcp, ide_setup, skills_engine, git)
+# Rust unit tests (154 tests across memory, library, hub, mcp, ide_setup, skills_engine, git)
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 
 # TypeScript, frontend Vitest suite, and Oxlint

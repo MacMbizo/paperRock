@@ -14,6 +14,7 @@ import {
 } from "../lib/hub";
 import { memoryTitle, parseTags } from "../lib/memory";
 import { kindSingular } from "../lib/skills";
+import { normalizeStackName } from "../lib/toolbox";
 
 const dim = { color: "var(--fg-dim)" } as const;
 const border = { borderColor: "var(--border)" } as const;
@@ -481,16 +482,28 @@ export function HubView({
   savedMemories,
   libraryItems,
   focusSlug,
+  embedded = false,
+  externalQuery,
+  externalStack,
+  externalSection = "all",
+  refreshVersion = 0,
   onOpenMemory,
   onOpenSkill,
+  onJumpToToolkit,
   onChanged,
   onToast,
 }: {
   savedMemories: ipc.Memory[];
   libraryItems: ipc.LibraryItem[];
   focusSlug?: string | null;
+  embedded?: boolean;
+  externalQuery?: string;
+  externalStack?: string;
+  externalSection?: "all" | "recipes" | "toolkits";
+  refreshVersion?: number;
   onOpenMemory: (slug: string) => void;
   onOpenSkill: (name: string) => void;
+  onJumpToToolkit?: (slug: string) => void;
   onChanged: () => void;
   onToast: (t?: Toast) => void;
 }) {
@@ -522,7 +535,7 @@ export function HubView({
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newKind, setNewKind] = useState<ipc.HubKind>("tool");
-  const [newStack, setNewStack] = useState("Web UI Craft");
+  const [newStack, setNewStack] = useState("UI & Design");
   const [newDesc, setNewDesc] = useState("");
   const [newRepo, setNewRepo] = useState("");
   const [newRun, setNewRun] = useState("");
@@ -532,7 +545,7 @@ export function HubView({
   // Manual recipe creation
   const [recipeFormOpen, setRecipeFormOpen] = useState(false);
   const [recName, setRecName] = useState("");
-  const [recStack, setRecStack] = useState("Web UI Craft");
+  const [recStack, setRecStack] = useState("UI & Design");
   const [recDesc, setRecDesc] = useState("");
   const [recTriggers, setRecTriggers] = useState("");
   const [recSteps, setRecSteps] = useState<ipc.HubRecipeStep[]>([{ resource: "", role: "", instruction: "", item: "" }]);
@@ -575,7 +588,12 @@ export function HubView({
     return () => {
       live = false;
     };
-  }, []);
+  }, [refreshVersion]);
+
+  const effectiveQuery = embedded ? (externalQuery ?? "") : query;
+  const effectiveStack = embedded ? (externalStack ?? "all") : selectedStack;
+  const showRecipes = !embedded || externalSection !== "toolkits";
+  const showToolkits = !embedded || externalSection !== "recipes";
 
   const stackSummary = useMemo(() => hubStackCounts(items), [items]);
   const allStackChoices = useMemo(() => {
@@ -587,13 +605,46 @@ export function HubView({
   }, [items]);
 
   const filtered = useMemo(() => {
+    if (effectiveStack === "synthesized") return [];
     const list = items.filter((item) => {
-      if (selectedStack !== "all" && (item.stack || "General") !== selectedStack) return false;
+      if (effectiveStack === "active" && !item.pinned) return false;
+      if (
+        effectiveStack !== "all" &&
+        effectiveStack !== "active" &&
+        normalizeStackName(item.stack) !== normalizeStackName(effectiveStack)
+      ) {
+        return false;
+      }
       if (kindFilter !== "all" && item.kind !== kindFilter) return false;
-      return matchesHubQuery(item, query);
+      return matchesHubQuery(item, effectiveQuery);
     });
     return sortHubResources(list);
-  }, [items, selectedStack, kindFilter, query]);
+  }, [items, effectiveStack, kindFilter, effectiveQuery]);
+
+  const filteredRecipes = useMemo(() => {
+    if (!embedded) return recipes;
+    const q = effectiveQuery.trim().toLowerCase();
+    return recipes.filter((r) => {
+      if (effectiveStack === "synthesized") return false;
+      if (effectiveStack === "active" && !r.pinned) return false;
+      if (
+        effectiveStack !== "all" &&
+        effectiveStack !== "active" &&
+        normalizeStackName(r.stack) !== normalizeStackName(effectiveStack)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return [
+        r.slug,
+        r.name,
+        r.description,
+        r.stack,
+        r.triggers.join(" "),
+        r.steps.map((s) => `${s.resource} ${s.role} ${s.instruction}`).join(" "),
+      ].some((f) => f.toLowerCase().includes(q));
+    });
+  }, [embedded, recipes, effectiveStack, effectiveQuery]);
 
   const runIngest = async () => {
     if (!rawSources.trim()) {
@@ -766,9 +817,13 @@ export function HubView({
       onOpenSkill(target.id);
       return;
     }
-    setSelectedStack("all");
-    setKindFilter("all");
-    setQuery("");
+    if (onJumpToToolkit) {
+      onJumpToToolkit(target.id);
+    } else {
+      setSelectedStack("all");
+      setKindFilter("all");
+      setQuery("");
+    }
     setOpenSlug(target.id);
   };
 
@@ -831,84 +886,88 @@ export function HubView({
         ))}
       </datalist>
 
-      <p className="text-xs mb-3" style={dim}>
-        <strong>Hub</strong> holds cached external repos &amp; multi-file toolkits (<span className="font-mono">DESIGN.md</span>, component/motion libs, CLI tools); <strong>Skills</strong> holds your atomic playbooks (<span className="font-mono">SKILL.md</span> / <span className="font-mono">AGENT.md</span> / commands). <strong>Workflow Recipes</strong> chain both on demand via <span className="font-mono">hub_plan(task)</span> — keeping {totalSubitems.toLocaleString()} indexed sub-items out of context until needed.
-      </p>
+      {!embedded && (
+        <>
+          <p className="text-xs mb-3" style={dim}>
+            <strong>Hub</strong> holds cached external repos &amp; multi-file toolkits (<span className="font-mono">DESIGN.md</span>, component/motion libs, CLI tools); <strong>Skills</strong> holds your atomic playbooks (<span className="font-mono">SKILL.md</span> / <span className="font-mono">AGENT.md</span> / commands). <strong>Workflow Recipes</strong> chain both on demand via <span className="font-mono">hub_plan(task)</span> — keeping {totalSubitems.toLocaleString()} indexed sub-items out of context until needed.
+          </p>
+
+          <div className="flex flex-wrap items-center gap-2 mb-2.5">
+            <input
+              className={field + " !w-auto flex-1 min-w-[12rem]"}
+              style={border}
+              aria-label="Search hub resources and sub-items"
+              placeholder="Search tools, stacks, or any component / DESIGN.md…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <select
+              className="px-2 py-1 rounded border bg-transparent text-xs"
+              style={border}
+              aria-label="Filter by archetype"
+              value={kindFilter}
+              onChange={(e) => setKindFilter(e.target.value as "all" | ipc.HubKind)}
+            >
+              <option value="all">All types ({items.length})</option>
+              {HUB_KINDS.map((k) => (
+                <option key={k} value={k}>
+                  {hubKindLabel(k)} ({items.filter((i) => i.kind === k).length})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className={primary + " text-xs !py-1"}
+              style={{ background: "var(--accent)" }}
+              onClick={() => {
+                setIngestOpen((v) => !v);
+                setCreateOpen(false);
+                setRecipeFormOpen(false);
+              }}
+            >
+              + Add repos / paste list
+            </button>
+            <button
+              type="button"
+              className={secondary + " text-xs !py-1"}
+              style={border}
+              onClick={() => {
+                setCreateOpen((v) => !v);
+                setIngestOpen(false);
+                setRecipeFormOpen(false);
+              }}
+            >
+              + New tool card
+            </button>
+            {items.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  className={secondary + " text-xs !py-1"}
+                  style={border}
+                  disabled={reindexing}
+                  title="Refresh metadata and indexed sub-items offline without overwriting your custom stacks"
+                  onClick={() => void reindexFilesOnly()}
+                >
+                  {reindexing ? "Re-indexing…" : "Re-index files"}
+                </button>
+                <button
+                  type="button"
+                  className={secondary + " text-xs !py-1"}
+                  style={border}
+                  disabled={aiBusy}
+                  title="Use your configured AI model to organize unlocked stacks across any domain and suggest cross-system Workflow Recipes"
+                  onClick={() => void runAiOrganize()}
+                >
+                  {aiBusy ? "Planning with AI…" : "AI Organize & Recipes"}
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      )}
 
       {err && <div role="alert" className="mb-3 p-2.5 rounded text-sm error-box">{err}</div>}
-
-      <div className="flex flex-wrap items-center gap-2 mb-2.5">
-        <input
-          className={field + " !w-auto flex-1 min-w-[12rem]"}
-          style={border}
-          aria-label="Search hub resources and sub-items"
-          placeholder="Search tools, stacks, or any component / DESIGN.md…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <select
-          className="px-2 py-1 rounded border bg-transparent text-xs"
-          style={border}
-          aria-label="Filter by archetype"
-          value={kindFilter}
-          onChange={(e) => setKindFilter(e.target.value as "all" | ipc.HubKind)}
-        >
-          <option value="all">All types ({items.length})</option>
-          {HUB_KINDS.map((k) => (
-            <option key={k} value={k}>
-              {hubKindLabel(k)} ({items.filter((i) => i.kind === k).length})
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          className={primary + " text-xs !py-1"}
-          style={{ background: "var(--accent)" }}
-          onClick={() => {
-            setIngestOpen((v) => !v);
-            setCreateOpen(false);
-            setRecipeFormOpen(false);
-          }}
-        >
-          + Add repos / paste list
-        </button>
-        <button
-          type="button"
-          className={secondary + " text-xs !py-1"}
-          style={border}
-          onClick={() => {
-            setCreateOpen((v) => !v);
-            setIngestOpen(false);
-            setRecipeFormOpen(false);
-          }}
-        >
-          + New tool card
-        </button>
-        {items.length > 0 && (
-          <>
-            <button
-              type="button"
-              className={secondary + " text-xs !py-1"}
-              style={border}
-              disabled={reindexing}
-              title="Refresh metadata and indexed sub-items offline without overwriting your custom stacks"
-              onClick={() => void reindexFilesOnly()}
-            >
-              {reindexing ? "Re-indexing…" : "Re-index files"}
-            </button>
-            <button
-              type="button"
-              className={secondary + " text-xs !py-1"}
-              style={border}
-              disabled={aiBusy}
-              title="Use your configured AI model to organize unlocked stacks across any domain and suggest cross-system Workflow Recipes"
-              onClick={() => void runAiOrganize()}
-            >
-              {aiBusy ? "Planning with AI…" : "AI Organize & Recipes"}
-            </button>
-          </>
-        )}
-      </div>
 
       {aiProposal && (aiProposal.stack_changes.length > 0 || aiProposal.recipes.length > 0) && (
         <div className="ui-card p-3 mb-3 space-y-2.5 text-xs" style={{ background: "var(--bg-side)", borderColor: "var(--accent)" }}>
@@ -983,10 +1042,10 @@ export function HubView({
         </div>
       )}
 
-      {items.length > 0 && (
+      {showRecipes && (items.length > 0 || libraryItems.length > 0) && (
         <div className="ui-card p-3 mb-3 space-y-2" style={{ background: "var(--bg-side)" }}>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold">Workflow Recipes ({recipes.length})</span>
+            <span className="text-xs font-semibold">Workflow Recipes ({filteredRecipes.length})</span>
             <span className="text-[11px]" style={dim}>Ordered pipelines routed via <span className="font-mono">hub_plan(task)</span></span>
             <div className="ml-auto flex items-center gap-1.5">
               <button
@@ -1105,13 +1164,13 @@ export function HubView({
             </div>
           )}
 
-          {recipes.length === 0 ? (
+          {filteredRecipes.length === 0 ? (
             <p className="text-xs" style={dim}>
-              No workflow recipes yet. Click <strong>Auto-generate</strong> or <strong>AI Organize &amp; Recipes</strong> to build pipelines from your installed Hub tools and Vault skills.
+              No matching workflow recipes. Click <strong>Auto-generate</strong> or <strong>AI Organize &amp; Recipes</strong> to build pipelines from your installed Hub tools and Vault skills.
             </p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-              {recipes.map((rec) => {
+              {filteredRecipes.map((rec) => {
                 const isOpen = openRecipeSlug === rec.slug;
                 return (
                   <div key={rec.slug} className="rounded border p-2 text-xs" style={{ ...border, background: "var(--bg)" }}>
@@ -1182,7 +1241,7 @@ export function HubView({
         </div>
       )}
 
-      {stackSummary.length > 0 && (
+      {!embedded && stackSummary.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 mb-3 pb-2.5 border-b text-xs" style={border} role="navigation" aria-label="Hub stacks">
           <button
             type="button"
@@ -1328,37 +1387,58 @@ export function HubView({
         </div>
       )}
 
-      {loading ? (
-        <p className="text-sm" style={dim}>Loading Engineering Hub…</p>
-      ) : filtered.length === 0 ? (
-        <div className="ui-card p-4 text-sm space-y-2" style={{ background: "var(--bg-side)" }}>
-          <div className="font-medium">
-            {items.length === 0 ? "Your Engineering Hub is ready" : "No matching Hub resources"}
-          </div>
-          <p className="text-xs" style={dim}>
-            {items.length === 0
-              ? "Click \"+ Add repos / paste list\" and paste GitHub URLs for design systems, React/motion component libraries, skill packs, or CLI tools. AI agents will discover stacks on demand and pull only the exact component or spec needed."
-              : "Try clearing the search box or switching stacks."}
-          </p>
-        </div>
-      ) : (
-        filtered.map((res) => (
-          <HubResourceCard
-            key={`${res.slug}:${res.updated}:${res.pinned}:${res.stack}:${res.stack_locked}:${res.role}:${res.subitems.length}`}
-            res={res}
-            savedMemories={savedMemories}
-            open={openSlug === res.slug}
-            onToggle={() => setOpenSlug(openSlug === res.slug ? null : res.slug)}
-            onOpenMemory={onOpenMemory}
-            onDone={(msg) => {
-              setOpenSlug(null);
-              onToast({ text: msg });
-              void load();
-              onChanged();
-            }}
-            onError={(e) => setErr(e)}
-          />
-        ))
+      {showToolkits && (
+        <>
+          {embedded && filtered.length > 0 && (
+            <div className="flex items-center gap-2 mb-2 mt-1">
+              <span className="text-xs font-semibold uppercase tracking-wide" style={dim}>
+                External Toolkits &amp; Repos ({filtered.length})
+              </span>
+              <button
+                type="button"
+                className="ml-auto text-[11px] px-2 py-0.5 rounded border hover:bg-[var(--bg-hover)]"
+                style={border}
+                onClick={() => setCreateOpen((v) => !v)}
+              >
+                + New tool card
+              </button>
+            </div>
+          )}
+          {loading ? (
+            <p className="text-sm" style={dim}>Loading Engineering Hub…</p>
+          ) : filtered.length === 0 ? (
+            embedded ? null : (
+              <div className="ui-card p-4 text-sm space-y-2" style={{ background: "var(--bg-side)" }}>
+                <div className="font-medium">
+                  {items.length === 0 ? "Your Engineering Hub is ready" : "No matching Hub resources"}
+                </div>
+                <p className="text-xs" style={dim}>
+                  {items.length === 0
+                    ? "Click \"+ Add repos / paste list\" and paste GitHub URLs for design systems, React/motion component libraries, skill packs, or CLI tools. AI agents will discover stacks on demand and pull only the exact component or spec needed."
+                    : "Try clearing the search box or switching stacks."}
+                </p>
+              </div>
+            )
+          ) : (
+            filtered.map((res) => (
+              <HubResourceCard
+                key={`${res.slug}:${res.updated}:${res.pinned}:${res.stack}:${res.stack_locked}:${res.role}:${res.subitems.length}`}
+                res={res}
+                savedMemories={savedMemories}
+                open={openSlug === res.slug}
+                onToggle={() => setOpenSlug(openSlug === res.slug ? null : res.slug)}
+                onOpenMemory={onOpenMemory}
+                onDone={(msg) => {
+                  setOpenSlug(null);
+                  onToast({ text: msg });
+                  void load();
+                  onChanged();
+                }}
+                onError={(e) => setErr(e)}
+              />
+            ))
+          )}
+        </>
       )}
     </div>
   );

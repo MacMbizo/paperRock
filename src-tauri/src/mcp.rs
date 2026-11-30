@@ -82,12 +82,12 @@ fn hub_tool_defs() -> Vec<Value> {
             "inputSchema": {"type": "object", "properties": {
                 "task": {"type": "string", "description": "What you are building or trying to achieve"}
             }, "required": ["task"]}}),
-        json!({"name": "hub_stacks", "description": "List the user's Engineering Hub toolboxes/stacks (e.g. Web UI Craft, Reference & Cloning, Motion & Video, 3D & Blender) and saved Workflow Recipes. Call on demand instead of guessing external repos.",
+        json!({"name": "hub_stacks", "description": "List the user's Engineering Hub toolboxes/stacks (e.g. UI & Design, Reference & Cloning, Motion & Video, 3D & Blender) and saved Workflow Recipes. Call on demand instead of guessing external repos.",
             "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "hub_search", "description": "Search the user's Engineering Hub across registered skill packs, DESIGN.md reference specs, component/motion libraries, and CLI tools (plus all indexed sub-items). Filter optionally by `stack` or `kind`.",
             "inputSchema": {"type": "object", "properties": {
                 "query": {"type": "string", "description": "Search keywords (e.g. \"card animation\", \"linear\", \"tailwind\")"},
-                "stack": {"type": "string", "description": "Optional stack name filter (e.g. \"Web UI Craft\", \"3D & Blender\")"},
+                "stack": {"type": "string", "description": "Optional stack name filter (e.g. \"UI & Design\", \"3D & Blender\")"},
                 "kind": {"type": "string", "enum": ["skill", "reference", "library", "tool"]}
             }}}),
         json!({"name": "hub_get", "description": "Load a specific Engineering Hub resource card, workflow recipe (`recipe:<slug>`), OR pass `item` to read only one specific sub-item (e.g. one DESIGN.md or one component file), always accompanied by the user's linked personal taste notes.",

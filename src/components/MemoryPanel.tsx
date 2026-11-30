@@ -8,12 +8,11 @@ import { useStore, type MemoryTab } from "../store";
 import { Icon, IconButton } from "./icons";
 import { ActivityView } from "./ActivityView";
 import { BriefingPreview } from "./BriefingPreview";
-import { HubView } from "./HubView";
 import { MemoryForm } from "./MemoryForm";
 import { ProjectsView } from "./ProjectsView";
 import { GrowthView } from "./GrowthView";
 import { HealthView } from "./HealthView";
-import { SkillsView } from "./SkillsView";
+import { ToolboxView } from "./ToolboxView";
 import { kindSingular } from "../lib/skills";
 
 const dim = { color: "var(--fg-dim)" } as const;
@@ -433,23 +432,27 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
 
   const changed = digest ? [...digest.new, ...digest.updated] : [];
   const projects = listing ? projectNames(listing.saved) : [];
-  const tabBtn = (id: MemoryTab, label: string, n?: number) => (
-    <button
-      key={id}
-      type="button"
-      role="tab"
-      aria-selected={tab === id}
-      className="px-3 py-1 rounded text-sm"
-      style={{ background: tab === id ? "var(--bg-hover)" : "transparent", fontWeight: tab === id ? 600 : 400 }}
-      onClick={() => {
-        setMemoryTab(id);
-        setFocusSkill(null);
-        setOpenKeyState({ forFocus: null, key: null });
-      }}
-    >
-      {label}{n ? ` (${n})` : ""}
-    </button>
-  );
+  const tabBtn = (id: MemoryTab, label: string, n?: number) => {
+    const selected = id === "skills" ? tab === "skills" || tab === "hub" : tab === id;
+    return (
+      <button
+        key={id}
+        type="button"
+        role="tab"
+        aria-selected={selected}
+        className="px-3 py-1 rounded text-sm"
+        style={{ background: selected ? "var(--bg-hover)" : "transparent", fontWeight: selected ? 600 : 400 }}
+        onClick={() => {
+          setMemoryTab(id);
+          setFocusSkill(null);
+          setFocusHub(null);
+          setOpenKeyState({ forFocus: null, key: null });
+        }}
+      >
+        {label}{n ? ` (${n})` : ""}
+      </button>
+    );
+  };
   const inboxSlugs = listing ? listing.inbox.map((i) => i.proposal.slug) : [];
   const selectedSlugs = inboxSlugs.filter((s) => inboxSel[s]);
   const runInboxBulk = async (action: "approve" | "reject") => {
@@ -594,8 +597,7 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
             <span className="text-[11px] uppercase tracking-wide mr-1" style={dim}>Vault</span>
             {tabBtn("decisions", "Decisions", decisions.length)}
             {tabBtn("all", "All", listing.saved.length)}
-            {tabBtn("skills", "Skills")}
-            {tabBtn("hub", "Hub", hubItems.length || undefined)}
+            {tabBtn("skills", "Toolbox", libraryItems.length + hubItems.length || undefined)}
             {tabBtn("projects", "Projects")}
             {tabBtn("health", "Health", healthData?.conflicts.length)}
             {tabBtn("growth", "Growth", (digest?.growth_due ? 1 : 0) + (digest?.focus_due ?? 0))}
@@ -757,36 +759,19 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
             </>
           )}
 
-          {tab === "skills" && (
-            <SkillsView
-              savedMemories={listing.saved}
-              focusName={focusSkill}
-              onOpenMemory={(slug) => {
-                setFocusSkill(null);
-                setMemoryTab("all");
-                setQuery("");
-                setOpenKeyState({ forFocus: null, key: `s:${slug}` });
-              }}
-              onMemoriesChanged={() => void load()}
-              onToast={showToast}
-            />
-          )}
-
-          {tab === "hub" && (
-            <HubView
+          {(tab === "skills" || tab === "hub") && (
+            <ToolboxView
               savedMemories={listing.saved}
               libraryItems={libraryItems}
-              focusSlug={focusHub}
+              hubItems={hubItems}
+              focusSkill={focusSkill}
+              focusHub={focusHub}
               onOpenMemory={(slug) => {
+                setFocusSkill(null);
                 setFocusHub(null);
                 setMemoryTab("all");
                 setQuery("");
                 setOpenKeyState({ forFocus: null, key: `s:${slug}` });
-              }}
-              onOpenSkill={(name) => {
-                setFocusHub(null);
-                setFocusSkill(name);
-                setMemoryTab("skills");
               }}
               onChanged={() => void load()}
               onToast={showToast}

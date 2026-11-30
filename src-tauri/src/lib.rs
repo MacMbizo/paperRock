@@ -1533,6 +1533,14 @@ fn hub_apply_ai_organize(
 }
 
 #[tauri::command]
+async fn hub_smart_ingest(app: tauri::AppHandle, sources: String) -> Result<hub::SmartIngestResult, String> {
+    let vault = vault_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || hub::smart_ingest(&vault, &sources))
+        .await
+        .map_err(|e| format!("smart ingest failed: {e}"))
+}
+
+#[tauri::command]
 fn memory_health(app: tauri::AppHandle) -> Result<memory::Health, String> {
     Ok(memory::health(&vault_of(&app)?))
 }
@@ -2046,6 +2054,7 @@ pub fn run() {
             hub_promote_subitem,
             hub_ai_organize,
             hub_apply_ai_organize,
+            hub_smart_ingest,
             memory_health,
             memory_create,
             claude_mcp_status,

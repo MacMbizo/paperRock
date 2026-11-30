@@ -286,7 +286,7 @@ export function Sidebar({ width }: { width: number }) {
       { id: "inbox", label: "Inbox", icon: "memory", badge: memoryDigest?.inbox },
       { id: "decisions", label: "Decisions", icon: "check" },
       { id: "all", label: "All memories", icon: "list" },
-      { id: "skills", label: "Skills bank", icon: "code" },
+      { id: "skills", label: "Toolbox", icon: "code" },
       { id: "projects", label: "Projects", icon: "table" },
       { id: "growth", label: "Growth & nudges", icon: "sprout", badge: growthAttention, warn: true },
       { id: "health", label: "Health", icon: "refresh" },
@@ -330,7 +330,7 @@ export function Sidebar({ width }: { width: number }) {
             Vault Hub
           </div>
           {hubItems.map((item) => {
-            const active = effectiveMemoryTab === item.id;
+            const active = item.id === "skills" ? effectiveMemoryTab === "skills" || effectiveMemoryTab === "hub" : effectiveMemoryTab === item.id;
             return (
               <button
                 key={item.id}
@@ -544,13 +544,13 @@ export function Sidebar({ width }: { width: number }) {
               type="button"
               className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-[var(--bg-hover)]"
               style={{
-                background: memoryOpen && memoryTab !== "growth" && memoryTab !== "skills" ? "var(--accent-soft)" : undefined,
-                color: memoryOpen && memoryTab !== "growth" && memoryTab !== "skills" ? "var(--accent)" : undefined,
-                fontWeight: memoryOpen && memoryTab !== "growth" && memoryTab !== "skills" ? 600 : 400,
+                background: memoryOpen && memoryTab !== "growth" && memoryTab !== "skills" && memoryTab !== "hub" ? "var(--accent-soft)" : undefined,
+                color: memoryOpen && memoryTab !== "growth" && memoryTab !== "skills" && memoryTab !== "hub" ? "var(--accent)" : undefined,
+                fontWeight: memoryOpen && memoryTab !== "growth" && memoryTab !== "skills" && memoryTab !== "hub" ? 600 : 400,
               }}
               onClick={() => void openMemory()}
             >
-              <span style={{ color: memoryOpen && memoryTab !== "growth" && memoryTab !== "skills" ? "var(--accent)" : "var(--fg-dim)" }}><Icon name="memory" size={14} /></span>
+              <span style={{ color: memoryOpen && memoryTab !== "growth" && memoryTab !== "skills" && memoryTab !== "hub" ? "var(--accent)" : "var(--fg-dim)" }}><Icon name="memory" size={14} /></span>
               <span className="flex-1 truncate">Agent memory</span>
               {attention > 0 && (
                 <span className="min-w-4 text-[10px] leading-4 text-center px-1.5 rounded-full text-on-accent" style={{ background: "var(--accent)" }}>
@@ -580,14 +580,14 @@ export function Sidebar({ width }: { width: number }) {
               type="button"
               className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-[var(--bg-hover)]"
               style={{
-                background: memoryOpen && memoryTab === "skills" ? "var(--accent-soft)" : undefined,
-                color: memoryOpen && memoryTab === "skills" ? "var(--accent)" : undefined,
-                fontWeight: memoryOpen && memoryTab === "skills" ? 600 : 400,
+                background: memoryOpen && (memoryTab === "skills" || memoryTab === "hub") ? "var(--accent-soft)" : undefined,
+                color: memoryOpen && (memoryTab === "skills" || memoryTab === "hub") ? "var(--accent)" : undefined,
+                fontWeight: memoryOpen && (memoryTab === "skills" || memoryTab === "hub") ? 600 : 400,
               }}
               onClick={() => void openMemory("skills")}
             >
-              <span style={{ color: memoryOpen && memoryTab === "skills" ? "var(--accent)" : "var(--fg-dim)" }}><Icon name="code" size={14} /></span>
-              <span className="flex-1 truncate">Skills bank</span>
+              <span style={{ color: memoryOpen && (memoryTab === "skills" || memoryTab === "hub") ? "var(--accent)" : "var(--fg-dim)" }}><Icon name="code" size={14} /></span>
+              <span className="flex-1 truncate">Toolbox</span>
             </button>
           </>
         )}

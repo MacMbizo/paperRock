@@ -18,6 +18,7 @@ import {
   synthesizedGrowthStats,
   type SkillSort,
 } from "../lib/skills";
+import { normalizeStackName } from "../lib/toolbox";
 
 const dim = { color: "var(--fg-dim)" } as const;
 const border = { borderColor: "var(--border)" } as const;
@@ -614,12 +615,22 @@ function SkillCard({
 export function SkillsView({
   savedMemories,
   focusName,
+  embedded = false,
+  externalQuery,
+  externalCategory,
+  externalKind,
+  refreshVersion = 0,
   onOpenMemory,
   onMemoriesChanged,
   onToast,
 }: {
   savedMemories: ipc.Memory[];
   focusName?: string | null;
+  embedded?: boolean;
+  externalQuery?: string;
+  externalCategory?: string;
+  externalKind?: "all" | ipc.LibraryKind;
+  refreshVersion?: number;
   onOpenMemory: (slug: string) => void;
   onMemoriesChanged: () => void;
   onToast: (t?: Toast) => void;
@@ -716,7 +727,7 @@ export function SkillsView({
     return () => {
       live = false;
     };
-  }, []);
+  }, [refreshVersion]);
 
   const linkCountMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -746,9 +757,13 @@ export function SkillsView({
     return [...set];
   }, [items]);
 
+  const effectiveKind = embedded ? (externalKind ?? "all") : kindFilter;
+  const effectiveCategory = embedded ? (externalCategory ?? "all") : selectedCategory;
+  const effectiveQuery = embedded ? (externalQuery ?? "") : query;
+
   const kindFiltered = useMemo(
-    () => items.filter((item) => kindFilter === "all" || item.kind === kindFilter),
-    [items, kindFilter],
+    () => items.filter((item) => effectiveKind === "all" || item.kind === effectiveKind),
+    [items, effectiveKind],
   );
 
   const categoriesSummary = useMemo(() => categoryCounts(kindFiltered), [kindFiltered]);
@@ -761,20 +776,22 @@ export function SkillsView({
 
   const sortedFiltered = useMemo(() => {
     const base = kindFiltered.filter((item) => {
-      if (selectedCategory === "pinned" && !item.pinned) return false;
-      if (selectedCategory === "synthesized" && !item.synthesized) return false;
+      if (effectiveCategory === "active" && !item.pinned && !item.synthesized) return false;
+      if (effectiveCategory === "pinned" && !item.pinned) return false;
+      if (effectiveCategory === "synthesized" && !item.synthesized) return false;
       if (
-        selectedCategory !== "all" &&
-        selectedCategory !== "pinned" &&
-        selectedCategory !== "synthesized" &&
-        (item.category || "General") !== selectedCategory
+        effectiveCategory !== "all" &&
+        effectiveCategory !== "active" &&
+        effectiveCategory !== "pinned" &&
+        effectiveCategory !== "synthesized" &&
+        normalizeStackName(item.category) !== normalizeStackName(effectiveCategory)
       ) {
         return false;
       }
-      return matchesSkillQuery(item, query);
+      return matchesSkillQuery(item, effectiveQuery);
     });
     return sortSkills(base, sortOrder, linkCountOf);
-  }, [kindFiltered, selectedCategory, query, sortOrder, linkCountOf]);
+  }, [kindFiltered, effectiveCategory, effectiveQuery, sortOrder, linkCountOf]);
 
   const grouped = useMemo(() => groupSkillsByCategory(sortedFiltered), [sortedFiltered]);
 
@@ -1076,7 +1093,7 @@ export function SkillsView({
     </div>
   );
 
-  const effectiveGrouped = viewMode === "grouped" && selectedCategory === "all" && !query.trim() && !focusName;
+  const effectiveGrouped = viewMode === "grouped" && effectiveCategory === "all" && !effectiveQuery.trim() && !focusName;
 
   return (
     <div>
@@ -1086,67 +1103,76 @@ export function SkillsView({
         ))}
       </datalist>
 
-      <p className="text-xs mb-3" style={dim}>
-        Pinned (<span className="inline-flex align-[-2px]" aria-hidden="true"><Icon name="pin" size={12} filled /></span>) and synthesized (<span className="inline-flex align-[-2px]" aria-hidden="true"><Icon name="merge" size={12} /></span>, in <span className="font-mono">skills/synthesized/</span>) skills are automatically available to connected AIs; all other skills stay on demand via <span className="font-mono">list_library</span> and <span className="font-mono">get_skill</span>.
-      </p>
+      {!embedded && (
+        <p className="text-xs mb-3" style={dim}>
+          Pinned (<span className="inline-flex align-[-2px]" aria-hidden="true"><Icon name="pin" size={12} filled /></span>) and synthesized (<span className="inline-flex align-[-2px]" aria-hidden="true"><Icon name="merge" size={12} /></span>, in <span className="font-mono">skills/synthesized/</span>) skills are automatically available to connected AIs; all other skills stay on demand via <span className="font-mono">list_library</span> and <span className="font-mono">get_skill</span>.
+        </p>
+      )}
 
       {err && <div role="alert" className="mb-3 p-2.5 rounded text-sm error-box">{err}</div>}
 
-      <div className="flex flex-wrap items-center gap-2 mb-2.5">
-        <div className="flex items-center gap-1 text-xs">
-          {(["all", "skills", "agents", "commands"] as const).map((k) => (
-            <button
-              key={k}
-              type="button"
-              className="px-2.5 py-1 rounded border capitalize"
-              style={{
-                ...border,
-                background: kindFilter === k ? "var(--bg-hover)" : undefined,
-                fontWeight: kindFilter === k ? 600 : 400,
-              }}
-              onClick={() => setKindFilter(k)}
-            >
-              {k === "all" ? `All (${items.length})` : `${kindLabel(k)}s (${items.filter((i) => i.kind === k).length})`}
-            </button>
-          ))}
-        </div>
-        <input
-          className={field + " !w-auto flex-1 min-w-[10rem]"}
-          style={border}
-          aria-label="Search skills, agents and commands"
-          placeholder="Search skills, agents, commands, categories, tags…"
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setVisibleCount(60);
-          }}
-        />
-        <select
-          className="px-2 py-1 rounded border bg-transparent text-xs"
-          style={border}
-          aria-label="Sort skills"
-          value={sortOrder}
-          onChange={(e) => setSortOrder(e.target.value as SkillSort)}
-        >
-          <option value="pinned-az">Order: Pinned, Synthesized &amp; A–Z</option>
-          <option value="revisions">Order: Most evolved (v#)</option>
-          <option value="updated">Order: Recently updated</option>
-          <option value="linked">Order: Most linked</option>
-          <option value="name-za">Order: Name Z–A</option>
-        </select>
-        {selectedCategory === "all" && !query.trim() && (
-          <button
-            type="button"
-            className={secondary + " !py-1 !px-2 text-xs"}
+      {!embedded && (
+        <div className="flex flex-wrap items-center gap-2 mb-2.5">
+          <div className="flex items-center gap-1 text-xs">
+            {(["all", "skills", "agents", "commands"] as const).map((k) => (
+              <button
+                key={k}
+                type="button"
+                className="px-2.5 py-1 rounded border capitalize"
+                style={{
+                  ...border,
+                  background: kindFilter === k ? "var(--bg-hover)" : undefined,
+                  fontWeight: kindFilter === k ? 600 : 400,
+                }}
+                onClick={() => setKindFilter(k)}
+              >
+                {k === "all" ? `All (${items.length})` : `${kindLabel(k)}s (${items.filter((i) => i.kind === k).length})`}
+              </button>
+            ))}
+          </div>
+          <input
+            className={field + " !w-auto flex-1 min-w-[10rem]"}
             style={border}
-            onClick={() => setViewMode((m) => (m === "grouped" ? "flat" : "grouped"))}
+            aria-label="Search skills, agents and commands"
+            placeholder="Search skills, agents, commands, categories, tags…"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setVisibleCount(60);
+            }}
+          />
+          <select
+            className="px-2 py-1 rounded border bg-transparent text-xs"
+            style={border}
+            aria-label="Sort skills"
+            value={sortOrder}
+            onChange={(e) => setSortOrder(e.target.value as SkillSort)}
           >
-            {viewMode === "grouped" ? "Flat list" : "Group by category"}
-          </button>
-        )}
-      </div>
+            <option value="pinned-az">Order: Pinned, Synthesized &amp; A–Z</option>
+            <option value="revisions">Order: Most evolved (v#)</option>
+            <option value="updated">Order: Recently updated</option>
+            <option value="linked">Order: Most linked</option>
+            <option value="name-za">Order: Name Z–A</option>
+          </select>
+          {selectedCategory === "all" && !query.trim() && (
+            <button
+              type="button"
+              className={secondary + " !py-1 !px-2 text-xs"}
+              style={border}
+              onClick={() => setViewMode((m) => (m === "grouped" ? "flat" : "grouped"))}
+            >
+              {viewMode === "grouped" ? "Flat list" : "Group by category"}
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-1.5 mb-3">
+        {embedded && (
+          <span className="text-xs font-semibold uppercase tracking-wide mr-1" style={dim}>
+            Vault Playbooks ({sortedFiltered.length})
+          </span>
+        )}
         <button
           type="button"
           className={primary + " text-xs !py-1"}
@@ -1156,24 +1182,41 @@ export function SkillsView({
         >
           {synthBusy ? "Synthesizing…" : "Synthesize from memories"}
         </button>
-        <button
-          type="button"
-          className={secondary + " text-xs !py-1"}
-          style={border}
-          onClick={() => {
-            setImportOpen((v) => !v);
-            setSynthOpen(false);
-            setCreatingKind(null);
-          }}
-        >
-          Import from repo or folder
-        </button>
+        {!embedded && (
+          <button
+            type="button"
+            className={secondary + " text-xs !py-1"}
+            style={border}
+            onClick={() => {
+              setImportOpen((v) => !v);
+              setSynthOpen(false);
+              setCreatingKind(null);
+            }}
+          >
+            Import from repo or folder
+          </button>
+        )}
         <button type="button" className={secondary + " text-xs !py-1"} style={border} onClick={() => startCreate("skills")}>+ New skill</button>
         <button type="button" className={secondary + " text-xs !py-1"} style={border} onClick={() => startCreate("agents")}>+ New agent</button>
         <button type="button" className={secondary + " text-xs !py-1"} style={border} onClick={() => startCreate("commands")}>+ New command</button>
+        {embedded && (
+          <select
+            className="px-2 py-1 rounded border bg-transparent text-xs ml-auto"
+            style={border}
+            aria-label="Sort skills"
+            value={sortOrder}
+            onChange={(e) => setSortOrder(e.target.value as SkillSort)}
+          >
+            <option value="pinned-az">Order: Pinned, Synthesized &amp; A–Z</option>
+            <option value="revisions">Order: Most evolved (v#)</option>
+            <option value="updated">Order: Recently updated</option>
+            <option value="linked">Order: Most linked</option>
+            <option value="name-za">Order: Name Z–A</option>
+          </select>
+        )}
         <button
           type="button"
-          className={secondary + " text-xs !py-1 ml-auto"}
+          className={secondary + ` text-xs !py-1 ${embedded ? "" : "ml-auto"}`}
           style={{
             ...border,
             background: bulkMode ? "var(--accent-soft)" : undefined,
@@ -1189,7 +1232,7 @@ export function SkillsView({
         </button>
       </div>
 
-      {kindFiltered.length > 0 && (
+      {!embedded && kindFiltered.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 mb-3 pb-2.5 border-b text-xs" style={border} role="navigation" aria-label="Skill categories">
           <button
             type="button"
@@ -1753,12 +1796,12 @@ export function SkillsView({
         </div>
       )}
 
-      {!loading && selectedCategory === "synthesized" && renderSynthMonitor()}
+      {!loading && effectiveCategory === "synthesized" && renderSynthMonitor()}
 
       {loading ? (
         <p className="text-sm" style={dim}>Loading skills bank…</p>
       ) : sortedFiltered.length === 0 ? (
-        selectedCategory === "synthesized" && synthStats.total === 0 && !query.trim() ? (
+        effectiveCategory === "synthesized" && synthStats.total === 0 && !effectiveQuery.trim() ? (
           <div className="ui-card p-4 text-sm space-y-2" style={{ background: "var(--bg-side)" }}>
             <div className="font-medium">No synthesized skills yet</div>
             <p className="text-xs" style={dim}>
@@ -1775,7 +1818,7 @@ export function SkillsView({
               {synthBusy ? "Synthesizing…" : "Synthesize from memories now"}
             </button>
           </div>
-        ) : (
+        ) : embedded ? null : (
           <p className="text-sm" style={dim}>
             {items.length === 0
               ? "No skills or agents in your vault yet. Synthesize from memories, import from a repo, or create one above — every connected AI can load it over MCP."

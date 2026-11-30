@@ -597,6 +597,31 @@ export interface AiOrganizeProposal {
   model: string;
 }
 
+export interface SmartIngestPlaybookItem {
+  kind: LibraryKind;
+  name: string;
+  stack: string;
+}
+
+export interface SmartIngestSourceSummary {
+  source: string;
+  route: "playbooks" | "toolkit";
+  reason: string;
+  stack: string;
+  toolkit_slug: string | null;
+  subitem_count: number;
+  embedded_playbooks: number;
+  imported_playbooks: SmartIngestPlaybookItem[];
+  skipped_duplicates: number;
+  flagged_safety: string[];
+}
+
+export interface SmartIngestResult {
+  sources: SmartIngestSourceSummary[];
+  failed: HubIngestFailure[];
+  recipes_count: number;
+}
+
 export interface HubIngestFailure {
   source: string;
   reason: string;
@@ -626,3 +651,4 @@ export const hubPromoteSubitem = (slug: string, item: string, customName?: strin
 export const hubAiOrganize = () => invoke<AiOrganizeProposal>("hub_ai_organize");
 export const hubApplyAiOrganize = (stackChanges: StackProposal[], recipes: HubRecipe[]) =>
   invoke<[number, number]>("hub_apply_ai_organize", { stackChanges, recipes });
+export const hubSmartIngest = (sources: string) => invoke<SmartIngestResult>("hub_smart_ingest", { sources });

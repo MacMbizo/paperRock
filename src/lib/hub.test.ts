@@ -37,12 +37,12 @@ describe("engineering hub helpers", () => {
       res({ slug: "g", stack: "General" }),
       res({
         slug: "rb",
-        stack: "Web UI Craft",
+        stack: "UI & Design",
         subitems: [{ name: "dock", title: "Dock", description: "", rel_path: "src/Dock.tsx", tags: ["component"] }],
       }),
       res({
         slug: "dm",
-        stack: "Web UI Craft",
+        stack: "UI & Design",
         subitems: [
           { name: "linear", title: "Linear", description: "", rel_path: "linear/DESIGN.md", tags: ["spec"] },
           { name: "stripe", title: "Stripe", description: "", rel_path: "stripe/DESIGN.md", tags: ["spec"] },
@@ -50,7 +50,7 @@ describe("engineering hub helpers", () => {
       }),
     ]);
     expect(counts).toEqual([
-      { stack: "Web UI Craft", count: 2, subitems: 3 },
+      { stack: "UI & Design", count: 2, subitems: 3 },
       { stack: "General", count: 1, subitems: 0 },
     ]);
   });

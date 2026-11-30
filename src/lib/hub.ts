@@ -3,15 +3,18 @@ import type { HubKind, HubRecipeStep, HubResource } from "./ipc";
 export const HUB_KINDS: HubKind[] = ["skill", "reference", "library", "tool"];
 
 export const DEFAULT_HUB_STACKS = [
-  "Web UI Craft",
-  "Reference & Cloning",
-  "Motion & Video",
+  "UI & Design",
   "3D & Blender",
+  "Motion & Video",
+  "Reference & Cloning",
   "AI & Agents",
   "Backend & APIs",
+  "Architecture & Review",
   "Testing & QA",
+  "Security & Compliance",
   "DevOps & Cloud",
   "Data & Research",
+  "Product & Marketing",
   "General",
 ] as const;
 
