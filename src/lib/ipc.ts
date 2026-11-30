@@ -549,6 +549,7 @@ export interface HubResource {
   name: string;
   kind: HubKind;
   stack: string;
+  role: string;
   description: string;
   repo: string;
   commit: string;
@@ -561,6 +562,23 @@ export interface HubResource {
   safety_flags: string[];
   updated: string;
   body: string;
+}
+
+export interface HubRecipeStep {
+  resource: string;
+  role: string;
+  instruction: string;
+  item: string;
+}
+
+export interface HubRecipe {
+  slug: string;
+  name: string;
+  description: string;
+  stack: string;
+  triggers: string[];
+  steps: HubRecipeStep[];
+  pinned: boolean;
 }
 
 export interface HubIngestFailure {
@@ -581,3 +599,9 @@ export const hubDelete = (slug: string) => invoke<void>("hub_delete", { slug });
 export const hubSync = (slug: string) => invoke<HubResource>("hub_sync", { slug });
 export const hubReadSubitem = (slug: string, item: string) =>
   invoke<[HubSubItem, string]>("hub_read_subitem", { slug, item });
+export const hubReindexAll = (reorganizeStacks: boolean) =>
+  invoke<HubResource[]>("hub_reindex_all", { reorganizeStacks });
+export const hubRecipesList = () => invoke<HubRecipe[]>("hub_recipes_list");
+export const hubRecipeSave = (recipe: HubRecipe) => invoke<HubRecipe>("hub_recipe_save", { recipe });
+export const hubRecipeDelete = (slug: string) => invoke<void>("hub_recipe_delete", { slug });
+export const hubBootstrapRecipes = () => invoke<HubRecipe[]>("hub_bootstrap_recipes");

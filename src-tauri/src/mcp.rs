@@ -78,17 +78,21 @@ fn memory_tool_defs() -> Vec<Value> {
 
 fn hub_tool_defs() -> Vec<Value> {
     vec![
-        json!({"name": "hub_stacks", "description": "List the user's Engineering Hub toolboxes/stacks (e.g. Design Studio, 3D & Motion, Backend & APIs) with resource and sub-item counts. Call on demand instead of guessing external repos.",
+        json!({"name": "hub_plan", "description": "Smart task router for the Engineering Hub: given a goal (e.g. \"build a SaaS landing page\", \"make an explainer video\", \"interactive 3D hero\"), returns the best matching multi-step Workflow Recipe + relevant Hub resources, exact `hub_get` calls, and your personal taste rules.",
+            "inputSchema": {"type": "object", "properties": {
+                "task": {"type": "string", "description": "What you are building or trying to achieve"}
+            }, "required": ["task"]}}),
+        json!({"name": "hub_stacks", "description": "List the user's Engineering Hub toolboxes/stacks (e.g. Web UI Craft, Reference & Cloning, Motion & Video, 3D & Blender) and saved Workflow Recipes. Call on demand instead of guessing external repos.",
             "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "hub_search", "description": "Search the user's Engineering Hub across registered skill packs, DESIGN.md reference specs, component/motion libraries, and CLI tools (plus all indexed sub-items). Filter optionally by `stack` or `kind`.",
             "inputSchema": {"type": "object", "properties": {
                 "query": {"type": "string", "description": "Search keywords (e.g. \"card animation\", \"linear\", \"tailwind\")"},
-                "stack": {"type": "string", "description": "Optional stack name filter (e.g. \"Design Studio\")"},
+                "stack": {"type": "string", "description": "Optional stack name filter (e.g. \"Web UI Craft\", \"3D & Blender\")"},
                 "kind": {"type": "string", "enum": ["skill", "reference", "library", "tool"]}
             }}}),
-        json!({"name": "hub_get", "description": "Load a specific Engineering Hub resource card (install/run commands, local cache path, indexed sub-items) OR pass `item` to read only one specific sub-item (e.g. one DESIGN.md or one component file), always accompanied by the user's linked personal taste notes.",
+        json!({"name": "hub_get", "description": "Load a specific Engineering Hub resource card, workflow recipe (`recipe:<slug>`), OR pass `item` to read only one specific sub-item (e.g. one DESIGN.md or one component file), always accompanied by the user's linked personal taste notes.",
             "inputSchema": {"type": "object", "properties": {
-                "id": {"type": "string", "description": "Resource slug (e.g. \"react-bits\", \"awesome-design-md\")"},
+                "id": {"type": "string", "description": "Resource slug (e.g. \"react-bits\", \"awesome-design-md\") or recipe slug (e.g. \"recipe:web-design-craft\")"},
                 "item": {"type": "string", "description": "Optional sub-item name or title for surgical single-file fetch"}
             }, "required": ["id"]}}),
     ]
@@ -289,15 +293,22 @@ pub fn preview_briefing(
         }
     }
     let hub_stacks = crate::hub::stacks(vault);
-    if !hub_stacks.is_empty() {
+    let hub_recipes = crate::hub::scan_recipes(vault);
+    if !hub_stacks.is_empty() || !hub_recipes.is_empty() {
         let parts: Vec<String> = hub_stacks
             .iter()
             .take(5)
             .map(|s| format!("{} ({} resources, {} items)", s.name, s.count, s.subitem_count))
             .collect();
+        let recipe_note = if hub_recipes.is_empty() {
+            String::new()
+        } else {
+            format!("; {} workflow recipe(s)", hub_recipes.len())
+        };
         let line = format!(
-            "\n- Engineering Hub stacks: {} — call `hub_search(query, stack)` or `hub_get(id, item)` on demand.\n",
-            parts.join(", ")
+            "\n- Engineering Hub stacks: {}{} — call `hub_plan(task)`, `hub_search(query, stack)` or `hub_get(id, item)` on demand.\n",
+            parts.join(", "),
+            recipe_note
         );
         if out.len() + line.len() <= 6500 {
             out.push_str(&line);
@@ -415,22 +426,25 @@ fn memory_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<Stri
     }
 }
 
-fn personal_taste_overlay(vault: &Path, ctx: &Ctx, res: &crate::hub::HubResource) -> String {
-    let link_key = format!("hub:{}", res.slug).to_lowercase();
-    let slug_lower = res.slug.to_lowercase();
+fn personal_taste_overlay_for(vault: &Path, ctx: &Ctx, slugs: &[String], label: &str) -> String {
+    if slugs.is_empty() {
+        return String::new();
+    }
+    let link_keys: Vec<String> = slugs.iter().map(|s| format!("hub:{}", s).to_lowercase()).collect();
+    let slug_lowers: Vec<String> = slugs.iter().map(|s| s.to_lowercase()).collect();
     let t = memory::today();
     let notes: Vec<memory::Memory> = memory::scan(vault)
         .into_iter()
         .filter(|m| memory::live(m, &t) && memory::visible_to(m, ctx.local_client))
         .filter(|m| {
-            m.linked.iter().any(|lk| lk.eq_ignore_ascii_case(&link_key))
-                || m.tags.iter().any(|tg| tg.trim().eq_ignore_ascii_case(&slug_lower))
+            m.linked.iter().any(|lk| link_keys.iter().any(|k| lk.eq_ignore_ascii_case(k)))
+                || m.tags.iter().any(|tg| slug_lowers.iter().any(|s| tg.trim().eq_ignore_ascii_case(s)))
         })
         .collect();
     if notes.is_empty() {
         return String::new();
     }
-    let mut s = format!("## Your personal notes & rules for {}\n", res.name);
+    let mut s = format!("## Your personal notes & rules for {label}\n");
     for m in notes.iter().take(6) {
         s.push_str(&format!("- [{}] **{}**: {}", m.mtype, m.name, m.description));
         if !m.body.trim().is_empty() {
@@ -442,14 +456,118 @@ fn personal_taste_overlay(vault: &Path, ctx: &Ctx, res: &crate::hub::HubResource
     s
 }
 
+fn personal_taste_overlay(vault: &Path, ctx: &Ctx, res: &crate::hub::HubResource) -> String {
+    personal_taste_overlay_for(vault, ctx, std::slice::from_ref(&res.slug), &res.name)
+}
+
+fn format_recipe_card(r: &crate::hub::HubRecipe) -> String {
+    let mut out = format!("# Workflow Recipe: {} (`{}` · {})\n{}\n", r.name, r.slug, r.stack, r.description);
+    if !r.triggers.is_empty() {
+        out.push_str(&format!("Triggers: {}\n", r.triggers.join(", ")));
+    }
+    out.push_str("\n## Pipeline steps\n");
+    for (idx, step) in r.steps.iter().enumerate() {
+        let role_tag = if step.role.is_empty() { String::new() } else { format!("[{}] ", step.role) };
+        let fetch = if step.item.is_empty() {
+            format!("`hub_get(\"{}\")`", step.resource)
+        } else {
+            format!("`hub_get(\"{}\", \"{}\")`", step.resource, step.item)
+        };
+        out.push_str(&format!(
+            "{}. {}`{}` — {} -> {fetch}\n",
+            idx + 1,
+            role_tag,
+            step.resource,
+            step.instruction
+        ));
+    }
+    out
+}
+
 fn hub_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<String, String> {
     match name {
+        "hub_plan" => {
+            let task = arg(args, "task")?;
+            let plan = crate::hub::plan_for_task(vault, task);
+            if plan.recipes.is_empty() && plan.resources.is_empty() {
+                let st = crate::hub::stacks(vault);
+                let rec = crate::hub::scan_recipes(vault);
+                let mut msg = format!("No exact Hub recipe or resource matched \"{task}\".\n");
+                if !rec.is_empty() {
+                    msg.push_str(&format!(
+                        "Available recipes: {}\n",
+                        rec.iter().map(|r| format!("`{}` ({})", r.slug, r.stack)).collect::<Vec<_>>().join(", ")
+                    ));
+                }
+                if !st.is_empty() {
+                    msg.push_str(&format!(
+                        "Available stacks: {}\n",
+                        st.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
+                    ));
+                }
+                return Ok(msg);
+            }
+
+            let mut target_slugs: Vec<String> = vec![];
+            for (r, _) in &plan.recipes {
+                for step in &r.steps {
+                    if !target_slugs.contains(&step.resource) {
+                        target_slugs.push(step.resource.clone());
+                    }
+                }
+            }
+            for h in &plan.resources {
+                if !target_slugs.contains(&h.resource_slug) {
+                    target_slugs.push(h.resource_slug.clone());
+                }
+            }
+
+            let mut out = personal_taste_overlay_for(vault, ctx, &target_slugs, "this workflow");
+            if !plan.recipes.is_empty() {
+                out.push_str("## Recommended Workflow Recipe(s)\n");
+                for (r, _score) in &plan.recipes {
+                    out.push_str(&format!("\n### {} (`{}` · {})\n{}\n", r.name, r.slug, r.stack, r.description));
+                    for (idx, step) in r.steps.iter().enumerate() {
+                        let role_tag = if step.role.is_empty() { String::new() } else { format!("[{}] ", step.role) };
+                        let fetch = if step.item.is_empty() {
+                            format!("`hub_get(\"{}\")`", step.resource)
+                        } else {
+                            format!("`hub_get(\"{}\", \"{}\")`", step.resource, step.item)
+                        };
+                        out.push_str(&format!(
+                            "{}. {}`{}` — {} -> {fetch}\n",
+                            idx + 1,
+                            role_tag,
+                            step.resource,
+                            step.instruction
+                        ));
+                    }
+                }
+            }
+            if !plan.resources.is_empty() {
+                out.push_str("\n## Relevant Hub Resources & Sub-items\n");
+                for h in plan.resources {
+                    match h.matched_subitem {
+                        Some(sub) => out.push_str(&format!(
+                            "- [{}] `{}` / `{}` ({}) — {} -> `hub_get(\"{}\", \"{}\")`\n",
+                            h.kind, h.resource_slug, sub.name, h.stack, memory::clip(&h.description, 120), h.resource_slug, sub.name
+                        )),
+                        None => out.push_str(&format!(
+                            "- [{}] `{}` ({}) — {} -> `hub_get(\"{}\")`\n",
+                            h.kind, h.resource_slug, h.stack, memory::clip(&h.description, 120), h.resource_slug
+                        )),
+                    }
+                }
+            }
+            Ok(out)
+        }
         "hub_stacks" => {
             let st = crate::hub::stacks(vault);
-            if st.is_empty() {
+            let recipes = crate::hub::scan_recipes(vault);
+            if st.is_empty() && recipes.is_empty() {
                 return Ok("(the Engineering Hub is empty — add repos or tools in the paperRock Hub tab)".into());
             }
-            let mut lines = vec![String::from("## Engineering Hub Stacks\nCall `hub_search(query, stack)` or `hub_get(id, item)` on demand:")];
+            let mut lines = vec![String::from("## Engineering Hub Stacks\nCall `hub_plan(task)`, `hub_search(query, stack)` or `hub_get(id, item)` on demand:")];
             for s in st {
                 lines.push(format!(
                     "- **{}**: {} resource(s), {} indexed sub-item(s) [{}]",
@@ -458,6 +576,20 @@ fn hub_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<String,
                     s.subitem_count,
                     s.kinds.join(", ")
                 ));
+            }
+            if !recipes.is_empty() {
+                lines.push(String::from("\n## Workflow Recipes\nCall `hub_plan(task)` or `hub_get(\"recipe:<slug>\")` for ordered multi-tool pipelines:"));
+                for r in recipes {
+                    let chain: Vec<String> = r.steps.iter().map(|s| s.resource.clone()).collect();
+                    lines.push(format!(
+                        "- **{}** (`recipe:{}` · {}): {} [steps: {}]",
+                        r.name,
+                        r.slug,
+                        r.stack,
+                        r.description,
+                        chain.join(" -> ")
+                    ));
+                }
             }
             Ok(lines.join("\n"))
         }
@@ -487,10 +619,29 @@ fn hub_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<String,
         "hub_get" => {
             let id = arg(args, "id")?;
             let items = crate::hub::scan(vault);
-            let res = items
+            if let Some(recipe_id) = id.strip_prefix("recipe:") {
+                let recipe = crate::hub::scan_recipes(vault)
+                    .into_iter()
+                    .find(|r| r.slug.eq_ignore_ascii_case(recipe_id))
+                    .ok_or_else(|| format!("no workflow recipe matching \"{recipe_id}\""))?;
+                let slugs: Vec<String> = recipe.steps.iter().map(|s| s.resource.clone()).collect();
+                let overlay = personal_taste_overlay_for(vault, ctx, &slugs, &recipe.name);
+                return Ok(format!("{overlay}{}", format_recipe_card(&recipe)));
+            }
+            let res_opt = items
                 .iter()
-                .find(|r| r.slug.eq_ignore_ascii_case(id) || r.name.eq_ignore_ascii_case(id))
-                .ok_or_else(|| format!("no hub resource matching \"{id}\""))?;
+                .find(|r| r.slug.eq_ignore_ascii_case(id) || r.name.eq_ignore_ascii_case(id));
+            let Some(res) = res_opt else {
+                if let Some(recipe) = crate::hub::scan_recipes(vault)
+                    .into_iter()
+                    .find(|r| r.slug.eq_ignore_ascii_case(id) || r.name.eq_ignore_ascii_case(id))
+                {
+                    let slugs: Vec<String> = recipe.steps.iter().map(|s| s.resource.clone()).collect();
+                    let overlay = personal_taste_overlay_for(vault, ctx, &slugs, &recipe.name);
+                    return Ok(format!("{overlay}{}", format_recipe_card(&recipe)));
+                }
+                return Err(format!("no hub resource matching \"{id}\""));
+            };
             let overlay = personal_taste_overlay(vault, ctx, res);
             if let Some(sub_q) = opt(args, "item") {
                 let (sub, content) = crate::hub::read_subitem(vault, &res.slug, sub_q)?;
@@ -500,7 +651,12 @@ fn hub_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<String,
                 ));
             }
 
-            let mut out = format!("{overlay}# {} (`{}` · {} · {})\n{}\n", res.name, res.slug, res.kind, res.stack, res.description);
+            let role_label = if res.role.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", res.role)
+            };
+            let mut out = format!("{overlay}# {} (`{}` · {} · {}{role_label})\n{}\n", res.name, res.slug, res.kind, res.stack, res.description);
             if !res.repo.is_empty() {
                 out.push_str(&format!("\nRepo: {}", res.repo));
                 if !res.commit.is_empty() {
@@ -541,7 +697,7 @@ fn instructions(ctx: &Ctx) -> String {
             Automatically at session start call memory_briefing (pass the project name) and follow it; before architectural or UI choices, call memory_recall. \
             When the user corrects you, states a preference, makes a decision, or you learn something durable, call memory_remember (explicit=true only if they asked you to remember it), or use save-lessons when asked to capture lessons. Never store secrets. \
             Primary (pinned ★) and memory-synthesized (✦) skills in the briefing/prompts list are ready by default via get_skill/get_agent; all other library skills, agents and slash commands stay on demand — search them with list_library(query, category, kind) when a task or user request asks for specialized skills (for example data analysis or security), and load them with get_skill, get_agent or get_command. \
-            For external design systems, component/motion libraries, or CLI tools, check `hub_stacks`, search with `hub_search`, and pull a single resource card or sub-item via `hub_get` on demand. ");
+            For external design systems, component/motion libraries, 3D pipelines, or CLI tools, call `hub_plan(task)` first to get the ordered workflow recipe, or inspect `hub_stacks`, search with `hub_search`, and pull a single resource card or sub-item via `hub_get` on demand. ");
     }
     if ctx.has_workspace {
         s.push_str("paperRock also exposes the user's markdown notes workspace via search_notes and read_note");
@@ -852,9 +1008,11 @@ pub struct Cli {
     pub file: Option<String>,
     pub command: Option<String>,
     pub session: Option<String>,
-    /// a review action run by a person (e.g. from a Claude Code mod's buttons), never an MCP tool:
+    /// run a review action run by a person (e.g. from a Claude Code mod's buttons), never an MCP tool:
     /// "inbox" | "approve" | "reject" | "undo-approve" | "undo-reject" | "mark-reviewed", with the memory id if any
     pub review: Option<(String, Option<String>)>,
+    /// Offline-reindex all cached Engineering Hub repos, classify into 4 stacks, and bootstrap workflow recipes
+    pub hub_organize: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Cli, String> {
@@ -865,6 +1023,7 @@ pub fn parse_args(args: &[String]) -> Result<Cli, String> {
         match a.as_str() {
             "--allow-write" => cli.allow_write = true,
             "--briefing" => cli.briefing = true,
+            "--hub-organize" => cli.hub_organize = true,
             "--hook" => {
                 cli.hook = true;
                 cli.briefing = true;
@@ -949,7 +1108,7 @@ fn fallback_workspace() -> Option<PathBuf> {
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
-    const USAGE: &str = "usage: paperrock-mcp [<workspace-folder>] [--vault <memory-folder>] [--allow-write] [--trust local|cloud]\n       paperrock-mcp --vault <memory-folder> --briefing [--project <name>] [--trust local|cloud]\n       paperrock-mcp --vault <memory-folder> --inbox | --approve <id> | --reject <id> | --undo-approve <id> | --undo-reject <id> | --mark-reviewed";
+    const USAGE: &str = "usage: paperrock-mcp [<workspace-folder>] [--vault <memory-folder>] [--allow-write] [--trust local|cloud]\n       paperrock-mcp --vault <memory-folder> --briefing [--project <name>] [--trust local|cloud]\n       paperrock-mcp --vault <memory-folder> --hub-organize\n       paperrock-mcp --vault <memory-folder> --inbox | --approve <id> | --reject <id> | --undo-approve <id> | --undo-reject <id> | --mark-reviewed";
     let cli = match parse_args(args) {
         Ok(c) => c,
         Err(e) => {
@@ -1056,6 +1215,31 @@ pub fn run_cli(args: &[String]) -> i32 {
         };
         print!("{}", memory::briefing(v, cli.local, cli.project.as_deref(), 6000));
         return 0;
+    }
+    if cli.hub_organize {
+        let Some(v) = &vault else {
+            eprintln!("--hub-organize needs --vault\n{USAGE}");
+            return 2;
+        };
+        match crate::hub::reindex_all(v, true).and_then(|res| {
+            let recipes = crate::hub::bootstrap_recipes(v)?;
+            Ok((res, recipes))
+        }) {
+            Ok((res, recipes)) => {
+                let stacks = crate::hub::stacks(v);
+                println!("{}", json!({
+                    "ok": true,
+                    "reindexed": res.len(),
+                    "stacks": stacks,
+                    "recipes": recipes.iter().map(|r| r.slug.as_str()).collect::<Vec<_>>(),
+                }));
+                return 0;
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        }
     }
     let mut ctx = Ctx::new(PathBuf::new(), cli.allow_write);
     if let Some(dir) = &cli.workspace {
@@ -1738,7 +1922,7 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert!(tnames.contains(&"hub_stacks") && tnames.contains(&"hub_search") && tnames.contains(&"hub_get"));
+        assert!(tnames.contains(&"hub_plan") && tnames.contains(&"hub_stacks") && tnames.contains(&"hub_search") && tnames.contains(&"hub_get"));
 
         let briefing = tool_text_of(&c, "memory_briefing", json!({}));
         assert!(briefing.contains("Engineering Hub stacks: Design Studio (1 resources, 3 items)"));
@@ -1757,6 +1941,63 @@ mod tests {
         let sub = tool_text_of(&c, "hub_get", json!({"id": "react-bits", "item": "spotlight"}));
         assert!(sub.contains("Keep animations subtle"));
         assert!(sub.contains("export const SpotlightCard"));
+
+        // Stage 3: Workflow recipes + hub_plan smart router
+        let b2w_dir = c.root.join("blender-to-web");
+        fs::create_dir_all(b2w_dir.join("skills/b2w")).unwrap();
+        fs::write(b2w_dir.join("README.md"), "# Blender to Web\n\nInteractive 3D web heroes.\n").unwrap();
+        fs::write(b2w_dir.join("skills/b2w/SKILL.md"), "---\nname: b2w\ndescription: Three.js hero\n---\nSteps.\n").unwrap();
+        let any_dir = c.root.join("anymachine");
+        fs::create_dir_all(&any_dir).unwrap();
+        fs::write(any_dir.join("README.md"), "# AnyMachine\n\nProcedural Blender machines.\n").unwrap();
+        fs::write(any_dir.join("PIPELINE.md"), "# Pipeline\n\nMechanism checks.\n").unwrap();
+        crate::hub::ingest_sources(&vault, &b2w_dir.to_string_lossy(), "3D & Blender");
+        crate::hub::ingest_sources(&vault, &any_dir.to_string_lossy(), "3D & Blender");
+        crate::hub::bootstrap_recipes(&vault).unwrap();
+
+        memory::remember(
+            &vault,
+            memory::Req {
+                name: "3D budget rule".into(),
+                description: "Keep GLB assets under 2 MB".into(),
+                body: "Decimate dense meshes.".into(),
+                mtype: "preference".into(),
+                linked: vec!["hub:blender-to-web".into()],
+                share: Some("any".into()),
+                explicit: true,
+                origin: "user".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        memory::remember(
+            &vault,
+            memory::Req {
+                name: "3D private note".into(),
+                description: "Internal local blender key".into(),
+                body: "Local only.".into(),
+                mtype: "preference".into(),
+                linked: vec!["hub:blender-to-web".into()],
+                share: Some("local-only".into()),
+                explicit: true,
+                origin: "user".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let planned = tool_text_of(&c, "hub_plan", json!({"task": "build a 3D interactive hero in Blender"}));
+        assert!(planned.contains("3d-hero-pipeline"));
+        assert!(planned.contains("blender-to-web") && planned.contains("anymachine"));
+        assert!(!planned.contains("spotlightcard"));
+        assert!(planned.contains("Keep GLB assets under 2 MB"));
+        assert!(!planned.contains("Internal local blender key"));
+
+        let recipe_card = tool_text_of(&c, "hub_get", json!({"id": "recipe:3d-hero-pipeline"}));
+        assert!(recipe_card.contains("# Workflow Recipe: 3D Blender to Interactive Web Hero"));
+        assert!(recipe_card.contains("Keep GLB assets under 2 MB"));
+
+        assert!(parse_args(&["--vault".into(), "v".into(), "--hub-organize".into()]).unwrap().hub_organize);
 
         let _ = fs::remove_dir_all(&c.root);
     }

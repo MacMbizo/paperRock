@@ -15,9 +15,10 @@ use crate::skills_engine::{safety_scan, validate_git_url};
 
 pub const KINDS: &[&str] = &["skill", "reference", "library", "tool"];
 pub const DEFAULT_STACKS: &[&str] = &[
-    "Design Studio",
-    "3D & Motion",
-    "Frontend & UI",
+    "Web UI Craft",
+    "Reference & Cloning",
+    "Motion & Video",
+    "3D & Blender",
     "AI & Agents",
     "Backend & APIs",
     "Testing & QA",
@@ -47,6 +48,8 @@ pub struct HubResource {
     /// "skill" | "reference" | "library" | "tool"
     pub kind: String,
     pub stack: String,
+    #[serde(default)]
+    pub role: String,
     pub description: String,
     #[serde(default)]
     pub repo: String,
@@ -70,6 +73,38 @@ pub struct HubResource {
     pub updated: String,
     #[serde(default)]
     pub body: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RecipeStep {
+    pub resource: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub instruction: String,
+    #[serde(default)]
+    pub item: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct HubRecipe {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub stack: String,
+    #[serde(default)]
+    pub triggers: Vec<String>,
+    #[serde(default)]
+    pub steps: Vec<RecipeStep>,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct HubPlanResult {
+    pub recipes: Vec<(HubRecipe, usize)>,
+    pub resources: Vec<HubSearchHit>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -280,11 +315,23 @@ fn canonicalize_github_url(url: &str) -> String {
     url.to_string()
 }
 
+fn recipes_path(vault: &Path) -> PathBuf {
+    hub_dir(vault).join("_recipes.yaml")
+}
+
+const GENERIC_REPO_NAMES: &[&str] = &["skills", "prompts", "agents", "tools", "plugins", "templates", "configs"];
+
 fn slug_from_source(source: &str, pkg_name: &str, dir: &Path) -> String {
     if let Some(rest) = source.strip_prefix("https://github.com/").or_else(|| source.strip_prefix("http://github.com/")) {
         let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
-        if let Some(repo) = parts.get(1) {
-            if let Some(s) = slugify(repo.trim_end_matches(".git")) {
+        if let (Some(owner), Some(repo)) = (parts.first(), parts.get(1)) {
+            let repo_clean = repo.trim_end_matches(".git");
+            if let Some(s) = slugify(repo_clean) {
+                if GENERIC_REPO_NAMES.contains(&s.as_str()) {
+                    if let Some(qualified) = slugify(&format!("{owner}-{repo_clean}")) {
+                        return qualified;
+                    }
+                }
                 return s;
             }
         }
@@ -301,13 +348,100 @@ fn slug_from_source(source: &str, pkg_name: &str, dir: &Path) -> String {
         .unwrap_or_else(|| "hub-resource".into())
 }
 
-fn clean_md_heading_or_line(s: &str) -> String {
-    s.trim()
-        .trim_start_matches('#')
+fn strip_markdown_links(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            if let Some(close_br) = (i + 1..chars.len()).find(|&j| chars[j] == ']') {
+                if close_br + 1 < chars.len() && chars[close_br + 1] == '(' {
+                    if let Some(close_par) = (close_br + 2..chars.len()).find(|&j| chars[j] == ')') {
+                        let label: String = chars[i + 1..close_br].iter().collect();
+                        out.push_str(&label);
+                        i = close_par + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn strip_html_and_entities(s: &str) -> String {
+    // Remove HTML tags and decode common entities before collapsing whitespace.
+    let mut no_tags = String::with_capacity(s.len());
+    let mut in_tag = false;
+    let mut in_code = false;
+    for ch in s.chars() {
+        match ch {
+            '`' => {
+                in_code = !in_code;
+                no_tags.push(ch);
+            }
+            '<' if !in_code => {
+                in_tag = true;
+                no_tags.push(' ');
+            }
+            '>' if !in_code && in_tag => {
+                in_tag = false;
+                no_tags.push(' ');
+            }
+            _ if !in_tag => no_tags.push(ch),
+            _ => {}
+        }
+    }
+    let decoded = no_tags
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&middot;", "·")
+        .replace("&bull;", "·");
+    let unlinked = strip_markdown_links(&decoded).replace("**", "").replace("__", "");
+    let collapsed = unlinked.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed
         .trim()
+        .trim_matches(|c: char| matches!(c, '*' | '_'))
+        .trim()
+        .to_string()
+}
+
+fn clean_md_heading_or_line(s: &str) -> String {
+    let no_hash = s.trim().trim_start_matches('#').trim();
+    let stripped = strip_html_and_entities(no_hash);
+    stripped
         .trim_matches(|c: char| matches!(c, '*' | '`' | '_'))
         .trim()
         .to_string()
+}
+
+fn is_noise_para_line(raw_line: &str, cleaned: &str) -> bool {
+    if cleaned.is_empty() {
+        return true;
+    }
+    // Pure punctuation or separator characters
+    if cleaned.chars().all(|c| !c.is_alphanumeric()) {
+        return true;
+    }
+    let low = cleaned.to_lowercase();
+    // Bilingual switcher lines like "中文 · English" or "English · 日本語"
+    if (low.contains("中文") && low.contains("english"))
+        || (low.contains("english") && (low.contains("简体") || low.contains("日本語") || low.contains("한국어")))
+    {
+        return true;
+    }
+    // Markdown link navigation strips such as "[Demo](#demo) · [Install](#install) · [Usage](#usage)"
+    let raw_trimmed = raw_line.trim();
+    if raw_trimmed.starts_with('[') && raw_trimmed.matches("](").count() >= 3 && (raw_trimmed.contains(" · ") || raw_trimmed.contains(" | ")) {
+        return true;
+    }
+    false
 }
 
 fn parse_readme(readme: &str) -> (String, String, String, String) {
@@ -317,15 +451,42 @@ fn parse_readme(readme: &str) -> (String, String, String, String) {
     let mut run_cmd = String::new();
 
     let mut in_code = false;
+    let mut in_html_comment = false;
+    let mut in_html_table = false;
     let mut para_lines: Vec<String> = vec![];
     for raw in readme.lines() {
         let line = raw.trim();
+        let line_low = line.to_lowercase();
+        if in_html_comment {
+            if line.contains("-->") {
+                in_html_comment = false;
+            }
+            continue;
+        }
+        if line.starts_with("<!--") {
+            if !line.contains("-->") {
+                in_html_comment = true;
+            }
+            continue;
+        }
+        if in_html_table {
+            if line_low.contains("</table>") {
+                in_html_table = false;
+            }
+            continue;
+        }
+        if line_low.starts_with("<table") {
+            if !line_low.contains("</table>") {
+                in_html_table = true;
+            }
+            continue;
+        }
         if line.starts_with("```") {
             in_code = !in_code;
             continue;
         }
         if in_code {
-            let low = line.to_lowercase();
+            let low = line_low;
             if install_cmd.is_empty()
                 && (low.starts_with("npm i")
                     || low.starts_with("npm install")
@@ -345,13 +506,17 @@ fn parse_readme(readme: &str) -> (String, String, String, String) {
                     || low.starts_with("claude ")
                     || low.starts_with("/"))
                 && !low.starts_with("//")
+                && !low.starts_with("/*")
             {
                 run_cmd = memory::clip(line, 180);
             }
             continue;
         }
-        if title.is_empty() && line.starts_with("# ") {
-            title = clean_md_heading_or_line(line);
+        if title.is_empty() && (line.starts_with("# ") || line_low.starts_with("<h1")) {
+            let h = clean_md_heading_or_line(line);
+            if !h.is_empty() {
+                title = h;
+            }
             continue;
         }
         if line.is_empty() {
@@ -366,12 +531,31 @@ fn parse_readme(readme: &str) -> (String, String, String, String) {
         if line.starts_with('#')
             || line.starts_with("![")
             || line.starts_with("[![")
-            || line.starts_with('<')
             || line.starts_with("---")
+            || line.starts_with("===")
+            || line.starts_with('|')
+            || line.starts_with('>')
+            || line_low.starts_with("<img")
+            || line_low.starts_with("<picture")
+            || line_low.starts_with("<source")
+            || line_low.starts_with("<h")
+            || line_low.starts_with("<details")
+            || line_low.starts_with("<summary")
+            || line_low.contains("<sub")
+            || line_low.contains("shields.io")
+            || (line.starts_with('<') && (line_low.contains("<img") || line_low.contains("sponsor")))
         {
             continue;
         }
-        para_lines.push(line.to_string());
+        let cleaned = strip_html_and_entities(line);
+        if is_noise_para_line(line, &cleaned) {
+            continue;
+        }
+        // Skip short centered HTML banners/captions like `<p align="center">logo</p>` or `<p>v1.0</p>`
+        if line.starts_with('<') && cleaned.len() < 28 {
+            continue;
+        }
+        para_lines.push(cleaned);
     }
     if desc.is_empty() && !para_lines.is_empty() {
         desc = para_lines.join(" ");
@@ -402,12 +586,29 @@ fn read_pkg_json(dir: &Path) -> (String, String, Vec<String>, bool) {
     (name, desc, keywords, has_bin)
 }
 
-fn infer_stack(text: &str) -> String {
+fn infer_stack(slug: &str, text: &str) -> String {
+    let s_low = slug.to_lowercase();
     let low = text.to_lowercase();
+
+    // Direct stack classification rules so creative toolboxes separate cleanly into 4 focused stacks.
+    if s_low.contains("blender") || s_low.contains("anymachine") || s_low.contains("blueprint") {
+        return "3D & Blender".into();
+    }
+    if s_low.contains("animate") || s_low.contains("oil-motion") {
+        return "Motion & Video".into();
+    }
+    if s_low.contains("site-clone") || s_low.contains("clone-site") || s_low.contains("awesome-design-md") {
+        return "Reference & Cloning".into();
+    }
+    if matches!(s_low.as_str(), "impeccable" | "taste-skill" | "hallmark" | "react-bits" | "skills" | "juliobsz-skills" | "awwwards") {
+        return "Web UI Craft".into();
+    }
+
     let rules: &[(&str, &[&str])] = &[
-        ("3D & Motion", &["blender", "threejs", "three.js", "webgl", "3d", "motion", "animate", "animation", "gsap", "framer"]),
-        ("Design Studio", &["design.md", "design system", "ui", "ux", "awwwards", "critique", "hallmark", "typography", "taste", "impeccable", "logo", "brand", "site-clone", "react-bits"]),
-        ("Frontend & UI", &["react", "tailwind", "css", "svelte", "vue", "component", "nextjs", "frontend"]),
+        ("3D & Blender", &["blender", "bpy", "three.js", "threejs", "gltf", "glb", "webgl", "hardsurface", "quadruped", "3d scene", "cad"]),
+        ("Motion & Video", &["explainer", "mp4", "ffmpeg", "canvas", "choreography", "motion graphics", "remotion", "lottie", "keyframe", "video"]),
+        ("Reference & Cloning", &["design.md", "design-md", "clone website", "teardown", "reverse engineer", "design tokens", "brand system"]),
+        ("Web UI Craft", &["awwwards", "critique", "hallmark", "typography", "taste", "impeccable", "ui", "ux", "react", "tailwind", "css", "component", "landing page", "frontend", "design"]),
         ("AI & Agents", &["agent", "mcp", "llm", "prompt", "skill", "claude", "gemini", "ollama"]),
         ("Data & Research", &["excel", "csv", "pandas", "data", "analytics", "sql", "research"]),
         ("Testing & QA", &["test", "playwright", "vitest", "jest", "e2e", "benchmark"]),
@@ -422,6 +623,38 @@ fn infer_stack(text: &str) -> String {
         }
     }
     best.0.to_string()
+}
+
+fn infer_role(slug: &str, kind: &str, text: &str) -> String {
+    let s = slug.to_lowercase();
+    let low = text.to_lowercase();
+    if s.contains("clone") {
+        "Clone".into()
+    } else if kind == "reference" || s.contains("design-md") {
+        "Spec".into()
+    } else if s.contains("impeccable")
+        || s == "skills"
+        || s.contains("juliobsz-skills")
+        || s.contains("awwwards")
+        || s.contains("jury")
+        || low.contains("awwwards")
+        || low.contains("jury")
+        || low.contains("critique")
+    {
+        "Critique".into()
+    } else if s.contains("blender") || s.contains("anymachine") || s.contains("blueprint") {
+        "3D".into()
+    } else if s.contains("animate") || s.contains("oil-motion") {
+        "Motion".into()
+    } else if kind == "library" || s.contains("react-bits") {
+        "Components".into()
+    } else if s.contains("hallmark") || s.contains("taste") {
+        "Layout".into()
+    } else if kind == "skill" {
+        "Skill".into()
+    } else {
+        "Tool".into()
+    }
 }
 
 fn subitem_rank(rel_lower: &str) -> u8 {
@@ -440,6 +673,59 @@ fn is_component_dir(rel_lower: &str) -> bool {
     ["components/", "content/", "registry/", "motion/", "effects/", "animations/", "blocks/", "src/"]
         .iter()
         .any(|p| rel_lower.contains(p))
+}
+
+fn is_ignored_dir(name_low: &str, depth: usize) -> bool {
+    matches!(
+        name_low,
+        "node_modules"
+            | "dist"
+            | "build"
+            | "target"
+            | ".next"
+            | "vendor"
+            | "__pycache__"
+            | "coverage"
+            | "tests"
+            | "test"
+            | "__tests__"
+            | "fixtures"
+            | "fixture"
+            | "demo"
+            | "demos"
+            | "eval"
+            | "evals"
+            | "scripts"
+            | "site"
+            | "website"
+            | "examples"
+            | "example"
+            | "storybook"
+            | "stories"
+            | "context"
+            | "sounds"
+            | "assets"
+            | "public"
+            | "static"
+            | "images"
+            | "img"
+            | "media"
+    ) || (depth == 0 && name_low == "docs")
+}
+
+fn is_noisy_component_file(fname_low: &str, rel_low: &str) -> bool {
+    fname_low.ends_with(".d.ts")
+        || fname_low.contains(".test.")
+        || fname_low.contains(".spec.")
+        || fname_low.contains(".stories.")
+        || fname_low.ends_with("demo.jsx")
+        || fname_low.ends_with("demo.tsx")
+        || fname_low.ends_with("demo.ts")
+        || matches!(fname_low, "_app.tsx" | "_app.jsx" | "_document.tsx" | "_document.jsx" | "main.tsx" | "app.tsx")
+        || fname_low.starts_with("vite.config.")
+        || fname_low.starts_with("next.config.")
+        || rel_low.starts_with("src/demo/")
+        || !rel_low.contains('/')
 }
 
 struct WalkStats {
@@ -464,12 +750,7 @@ fn walk_repo(root: &Path, dir: &Path, depth: usize, stats: &mut WalkStats) {
         let fname = e.file_name().to_string_lossy().to_string();
         if p.is_dir() {
             let low = fname.to_lowercase();
-            if fname.starts_with('.')
-                || matches!(
-                    low.as_str(),
-                    "node_modules" | "dist" | "build" | "target" | ".next" | "vendor" | "__pycache__" | "coverage"
-                )
-            {
+            if fname.starts_with('.') || is_ignored_dir(&low, depth) {
                 continue;
             }
             walk_repo(root, &p, depth + 1, stats);
@@ -487,27 +768,35 @@ fn walk_repo(root: &Path, dir: &Path, depth: usize, stats: &mut WalkStats) {
             stats.cli_signals = true;
         }
 
-        // 1. Reference / design spec markdown files
-        let is_ref_md = fname_low == "design.md"
+        // 1. Skill / agent / command / reference markdown files
+        let is_skill_md = matches!(fname_low.as_str(), "skill.md" | "agent.md" | "prompt.md")
             || (fname_low.ends_with(".md")
-                && (fname_low.contains("design")
-                    || rel_low.contains("design-system")
-                    || rel_low.contains("specs/")
-                    || rel_low.contains("templates/")
-                    || (depth >= 1 && stem.eq_ignore_ascii_case("DESIGN"))));
+                && (rel_low.contains("skills/")
+                    || rel_low.contains("commands/")
+                    || rel_low.contains("agents/")
+                    || rel_low.contains("references/"))
+                && !matches!(fname_low.as_str(), "readme.md" | "changelog.md" | "contributing.md" | "license.md"));
 
-        // 2. Skill / agent / command markdown files
-        let is_skill_md = matches!(fname_low.as_str(), "skill.md" | "agent.md")
-            || (fname_low.ends_with(".md")
-                && (rel_low.contains("skills/") || rel_low.contains("commands/") || rel_low.contains("agents/"))
-                && !matches!(fname_low.as_str(), "readme.md" | "changelog.md" | "contributing.md"));
+        // 2. Design-spec reference files (outside skills/ directories so skill packs aren't misclassified as specs)
+        let is_ref_md = !is_skill_md
+            && (fname_low == "design.md"
+                || (fname_low.ends_with(".md")
+                    && (rel_low.contains("design-md/")
+                        || rel_low.contains("design-system")
+                        || rel_low.contains("specs/")
+                        || rel_low.contains("templates/")
+                        || (depth >= 1 && stem.eq_ignore_ascii_case("DESIGN")))));
 
-        // 3. Library / component / motion files
+        // 3. Architecture / pipeline guides in tool repos
+        let is_guide_md = matches!(fname_low.as_str(), "pipeline.md" | "architecture.md" | "workflow.md");
+
+        // 4. Library / component / motion files
         let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
-        let is_comp = matches!(ext.as_str(), "tsx" | "jsx" | "vue" | "svelte")
-            || (ext == "ts" && is_component_dir(&rel_low) && !fname_low.ends_with(".d.ts") && !fname_low.contains(".test.") && !fname_low.contains(".spec."));
+        let is_comp = (matches!(ext.as_str(), "tsx" | "jsx" | "vue" | "svelte")
+            || (ext == "ts" && is_component_dir(&rel_low)))
+            && !is_noisy_component_file(&fname_low, &rel_low);
 
-        if !(is_ref_md || is_skill_md || is_comp) {
+        if !(is_ref_md || is_skill_md || is_guide_md || is_comp) {
             continue;
         }
         if is_ref_md {
@@ -520,7 +809,39 @@ fn walk_repo(root: &Path, dir: &Path, depth: usize, stats: &mut WalkStats) {
             stats.lib_count += 1;
         }
 
-        let item_raw = if matches!(fname_low.as_str(), "skill.md" | "agent.md" | "design.md" | "index.tsx" | "index.ts" | "index.jsx") {
+        let is_root_skill = matches!(fname_low.as_str(), "skill.md" | "agent.md") && p.parent() == Some(root);
+        let (title, desc, fm_name) = if fname_low.ends_with(".md") {
+            let txt = fs::read_to_string(&p).unwrap_or_default();
+            if stats.safety_sample.len() < 8_000 {
+                stats.safety_sample.push_str(&memory::clip(&txt, 600));
+                stats.safety_sample.push('\n');
+            }
+            let (fm, body) = split_frontmatter(&txt);
+            let fm_n = str_of(&fm, "name");
+            let fm_desc = strip_html_and_entities(&str_of(&fm, "description"));
+            let (h, p1, _, _) = parse_readme(&body);
+            let fallback_title = p
+                .parent()
+                .and_then(|d| d.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or(stem)
+                .to_string();
+            let final_title = if !fm_n.is_empty() {
+                fm_n.clone()
+            } else if !h.is_empty() {
+                h
+            } else {
+                fallback_title
+            };
+            let final_desc = if !fm_desc.is_empty() { fm_desc } else { p1 };
+            (final_title, final_desc, fm_n)
+        } else {
+            (stem.to_string(), format!("Source module at {rel}"), String::new())
+        };
+
+        let item_raw = if is_root_skill {
+            if !fm_name.is_empty() { fm_name.as_str() } else { "skill" }
+        } else if matches!(fname_low.as_str(), "skill.md" | "agent.md" | "design.md" | "index.tsx" | "index.ts" | "index.jsx") {
             p.parent()
                 .and_then(|d| d.file_name())
                 .and_then(|n| n.to_str())
@@ -529,28 +850,14 @@ fn walk_repo(root: &Path, dir: &Path, depth: usize, stats: &mut WalkStats) {
             stem
         };
         let Some(name) = slugify(item_raw) else { continue };
-        let (title, desc) = if fname_low.ends_with(".md") {
-            let txt = fs::read_to_string(&p).unwrap_or_default();
-            if stats.safety_sample.len() < 8_000 {
-                stats.safety_sample.push_str(&memory::clip(&txt, 600));
-                stats.safety_sample.push('\n');
-            }
-            let (fm, body) = split_frontmatter(&txt);
-            let fm_name = str_of(&fm, "name");
-            let fm_desc = str_of(&fm, "description");
-            let (h, p1, _, _) = parse_readme(&body);
-            let final_title = if !fm_name.is_empty() { fm_name } else if !h.is_empty() { h } else { item_raw.to_string() };
-            let final_desc = if !fm_desc.is_empty() { fm_desc } else { p1 };
-            (final_title, final_desc)
-        } else {
-            (item_raw.to_string(), format!("Source module at {rel}"))
-        };
 
         let mut tags = vec![];
         if is_ref_md {
             tags.push("spec".into());
         } else if is_skill_md {
             tags.push("skill".into());
+        } else if is_guide_md {
+            tags.push("guide".into());
         } else {
             tags.push("component".into());
         }
@@ -567,11 +874,76 @@ fn walk_repo(root: &Path, dir: &Path, depth: usize, stats: &mut WalkStats) {
     }
 }
 
+fn collect_assembly_modules(root: &Path, existing: &HashSet<String>) -> Vec<(SubItem, u8)> {
+    let Ok(rd) = fs::read_dir(root) else { return vec![] };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    let mut out = vec![];
+
+    for e in entries {
+        let p = e.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let dir_name = e.file_name().to_string_lossy().to_string();
+        let low = dir_name.to_lowercase();
+        if dir_name.starts_with('.') || is_ignored_dir(&low, 0) {
+            continue;
+        }
+        let Some(name) = slugify(&dir_name) else { continue };
+        if existing.contains(&name) {
+            continue;
+        }
+        let candidate = ["NOTES.md", "README.md", "notes.md", "readme.md"]
+            .iter()
+            .map(|f| p.join(f))
+            .find(|c| c.is_file())
+            .or_else(|| {
+                fs::read_dir(&p).ok().and_then(|sub_rd| {
+                    let mut files: Vec<PathBuf> = sub_rd
+                        .flatten()
+                        .map(|x| x.path())
+                        .filter(|x| {
+                            x.is_file()
+                                && x.extension()
+                                    .and_then(|ext| ext.to_str())
+                                    .is_some_and(|ext| matches!(ext.to_lowercase().as_str(), "py" | "rs" | "ts" | "js" | "md"))
+                        })
+                        .collect();
+                    files.sort();
+                    files.into_iter().next()
+                })
+            });
+        let Some(target) = candidate else { continue };
+        let rel = crate::rel_string(root, &target);
+        let desc = if target.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("md")) {
+            let txt = fs::read_to_string(&target).unwrap_or_default();
+            let (_, p1, _, _) = parse_readme(&txt);
+            if p1.is_empty() { format!("Module documentation at {rel}") } else { p1 }
+        } else {
+            format!("Module entry script at {rel}")
+        };
+        out.push((
+            SubItem {
+                name,
+                title: memory::clip(&dir_name, 100),
+                description: memory::clip(&desc, 180),
+                rel_path: rel,
+                tags: vec!["module".into()],
+            },
+            1,
+        ));
+    }
+    out
+}
+
 /// Inspect a local or cached repository folder and produce a classified `HubResource` with indexed sub-items.
 pub fn inspect_dir(dir: &Path, source: &str, commit: &str, stack_hint: &str) -> HubResource {
-    let (pkg_name, pkg_desc, pkg_keywords, has_bin) = read_pkg_json(dir);
-    let readme = fs::read_to_string(dir.join("README.md"))
-        .or_else(|_| fs::read_to_string(dir.join("readme.md")))
+    let (pkg_name, raw_pkg_desc, pkg_keywords, has_bin) = read_pkg_json(dir);
+    let pkg_desc = strip_html_and_entities(&raw_pkg_desc);
+    let readme = ["README.en.md", "readme.en.md", "README.md", "readme.md"]
+        .iter()
+        .find_map(|name| fs::read_to_string(dir.join(name)).ok())
         .unwrap_or_default();
     let (readme_title, readme_desc, install_cmd, run_cmd) = parse_readme(&readme);
 
@@ -584,6 +956,12 @@ pub fn inspect_dir(dir: &Path, source: &str, commit: &str, stack_hint: &str) -> 
         safety_sample: String::new(),
     };
     walk_repo(dir, dir, 0, &mut stats);
+
+    // Fallback for tool repos whose content lives in depth-1 assembly folders (e.g. `stilt/NOTES.md`, `hardsurface/NOTES.md`)
+    if stats.subitems.len() <= 1 {
+        let existing_names: HashSet<String> = stats.subitems.iter().map(|(s, _)| s.name.clone()).collect();
+        stats.subitems.extend(collect_assembly_modules(dir, &existing_names));
+    }
 
     // Dedupe subitems by name keeping highest-priority file extension (.tsx > .ts > .jsx > .md)
     let mut best: BTreeMap<String, (SubItem, u8)> = BTreeMap::new();
@@ -610,6 +988,8 @@ pub fn inspect_dir(dir: &Path, source: &str, commit: &str, stack_hint: &str) -> 
         memory::clip(&pkg_desc, 260)
     } else if !readme_desc.is_empty() {
         readme_desc
+    } else if let Some(first_desc) = subitems.iter().find(|s| !s.description.is_empty()) {
+        memory::clip(&first_desc.description, 260)
     } else {
         format!("External repository imported from {source}")
     };
@@ -621,7 +1001,13 @@ pub fn inspect_dir(dir: &Path, source: &str, commit: &str, stack_hint: &str) -> 
     )
     .to_lowercase();
 
-    let kind = if stats.ref_count >= 2 || slug.contains("design-md") || low_all.contains("awesome design.md") {
+    let kind = if (stats.ref_count >= 2
+        && (slug.contains("design-md")
+            || low_all.contains("design.md")
+            || low_all.contains("design-systems")
+            || low_all.contains("design system")))
+        || (stats.ref_count >= 5 && stats.skill_count == 0)
+    {
         "reference"
     } else if stats.skill_count >= 1 && stats.lib_count < 6 {
         "skill"
@@ -640,8 +1026,9 @@ pub fn inspect_dir(dir: &Path, source: &str, commit: &str, stack_hint: &str) -> 
     let stack = if !stack_hint.trim().is_empty() {
         stack_hint.trim().to_string()
     } else {
-        infer_stack(&low_all)
+        infer_stack(&slug, &low_all)
     };
+    let role = infer_role(&slug, kind, &low_all);
 
     let mut tags: Vec<String> = pkg_keywords.into_iter().take(6).collect();
     if tags.is_empty() {
@@ -656,6 +1043,7 @@ pub fn inspect_dir(dir: &Path, source: &str, commit: &str, stack_hint: &str) -> 
         name: memory::clip(&name, 100),
         kind: kind.to_string(),
         stack,
+        role,
         description,
         repo: source.to_string(),
         commit: commit.to_string(),
@@ -714,6 +1102,7 @@ pub fn scan(vault: &Path) -> Vec<HubResource> {
                 let st = str_of(&fm, "stack");
                 if st.is_empty() { "General".into() } else { st }
             },
+            role: str_of(&fm, "role"),
             description,
             repo: str_of(&fm, "repo"),
             commit: str_of(&fm, "commit"),
@@ -804,6 +1193,9 @@ fn write_resource_no_snapshot(vault: &Path, mut res: HubResource) -> Result<HubR
     fm.insert(Value::String("name".into()), Value::String(res.name.clone()));
     fm.insert(Value::String("kind".into()), Value::String(kind));
     fm.insert(Value::String("stack".into()), Value::String(stack));
+    if !res.role.trim().is_empty() {
+        fm.insert(Value::String("role".into()), Value::String(res.role.trim().to_string()));
+    }
     fm.insert(Value::String("description".into()), Value::String(desc.to_string()));
     if !res.repo.trim().is_empty() {
         fm.insert(Value::String("repo".into()), Value::String(res.repo.trim().to_string()));
@@ -1125,6 +1517,341 @@ pub fn search(
     hits
 }
 
+/// Re-index all existing Hub resources offline using cached repos or local source folders.
+/// Preserves slugs, pinned state, and user tags; updates descriptions, archetypes, roles, sub-items, and optionally stacks.
+pub fn reindex_all(vault: &Path, reorganize_stacks: bool) -> Result<Vec<HubResource>, String> {
+    if !vault.is_dir() {
+        return Err("the memory vault does not exist".into());
+    }
+    let existing = scan(vault);
+    let mut updated_count = 0usize;
+
+    for prev in existing {
+        let local_dir = if cache_dir(vault, &prev.slug).is_dir() {
+            Some(cache_dir(vault, &prev.slug))
+        } else if !prev.repo.trim().is_empty() && Path::new(prev.repo.trim()).is_dir() {
+            Some(PathBuf::from(prev.repo.trim()))
+        } else {
+            None
+        };
+
+        if let Some(dir) = local_dir {
+            let stack_hint = if reorganize_stacks { "" } else { prev.stack.as_str() };
+            let mut next = inspect_dir(&dir, &prev.repo, &prev.commit, stack_hint);
+            // Keep stable slug so existing `hub:<slug>` memory links and recipe references stay intact
+            next.slug = prev.slug.clone();
+            next.pinned = prev.pinned;
+            next.cached = cache_dir(vault, &prev.slug).is_dir();
+            for t in &prev.tags {
+                if !KINDS.contains(&t.as_str()) && !next.tags.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                    next.tags.push(t.clone());
+                }
+            }
+            write_resource_no_snapshot(vault, next)?;
+            updated_count += 1;
+        } else if prev.role.trim().is_empty() {
+            let mut patched = prev.clone();
+            let hay = format!("{} {} {}", prev.slug, prev.name, prev.description);
+            patched.role = infer_role(&prev.slug, &prev.kind, &hay);
+            if reorganize_stacks {
+                patched.stack = infer_stack(&prev.slug, &hay);
+            }
+            write_resource_no_snapshot(vault, patched)?;
+            updated_count += 1;
+        }
+    }
+
+    if updated_count > 0 && vault.join(".git").exists() {
+        let _ = crate::git::snapshot(vault, &format!("hub: reindex {updated_count} resource(s)"));
+    }
+    Ok(scan(vault))
+}
+
+/// Read all saved workflow recipes from `<vault>/hub/_recipes.yaml`.
+pub fn scan_recipes(vault: &Path) -> Vec<HubRecipe> {
+    let p = recipes_path(vault);
+    let Ok(text) = fs::read_to_string(&p) else { return vec![] };
+    let mut list: Vec<HubRecipe> = serde_yaml::from_str(&text).unwrap_or_default();
+    list.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    list
+}
+
+fn write_recipes_file(vault: &Path, recipes: &[HubRecipe]) -> Result<(), String> {
+    if !vault.is_dir() {
+        return Err("the memory vault does not exist".into());
+    }
+    let yaml = serde_yaml::to_string(recipes).map_err(|e| e.to_string())?;
+    write_atomic_text(&recipes_path(vault), &yaml)
+}
+
+/// Create or update a workflow recipe in `<vault>/hub/_recipes.yaml`.
+pub fn save_recipe(vault: &Path, mut recipe: HubRecipe) -> Result<HubRecipe, String> {
+    let slug = slugify(if recipe.slug.trim().is_empty() { &recipe.name } else { &recipe.slug })
+        .filter(|s| valid_slug(s))
+        .ok_or_else(|| "recipe slug must contain lowercase letters, digits, or dashes".to_string())?;
+    let name = recipe.name.trim().to_string();
+    if name.is_empty() {
+        return Err("recipe name is required".into());
+    }
+    let desc = recipe.description.trim().to_string();
+    if desc.is_empty() || desc.chars().count() > 300 {
+        return Err("recipe description is required and must be at most 300 characters".into());
+    }
+    if recipe.steps.is_empty() {
+        return Err("recipe must include at least one step".into());
+    }
+    let check_text = format!(
+        "{name}\n{desc}\n{}",
+        recipe
+            .steps
+            .iter()
+            .map(|s| format!("{} {} {}", s.resource, s.role, s.instruction))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    if looks_secret(&check_text) {
+        return Err("this looks like it contains a secret or credential; recipes must never hold secrets".into());
+    }
+
+    recipe.slug = slug.clone();
+    recipe.name = name;
+    recipe.description = desc;
+    if recipe.stack.trim().is_empty() {
+        recipe.stack = "General".into();
+    } else {
+        recipe.stack = recipe.stack.trim().to_string();
+    }
+    recipe.triggers = recipe
+        .triggers
+        .into_iter()
+        .map(|t| t.trim().to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    for step in &mut recipe.steps {
+        step.resource = step.resource.trim().to_string();
+        step.role = step.role.trim().to_string();
+        step.instruction = step.instruction.trim().to_string();
+        step.item = step.item.trim().to_string();
+    }
+
+    let mut list = scan_recipes(vault);
+    if let Some(pos) = list.iter().position(|r| r.slug == slug) {
+        list[pos] = recipe.clone();
+    } else {
+        list.push(recipe.clone());
+    }
+    write_recipes_file(vault, &list)?;
+    if vault.join(".git").exists() {
+        let _ = crate::git::snapshot(vault, &format!("hub: save recipe {slug}"));
+    }
+    Ok(recipe)
+}
+
+/// Remove a workflow recipe by slug from `<vault>/hub/_recipes.yaml`.
+pub fn delete_recipe(vault: &Path, slug: &str) -> Result<(), String> {
+    let clean = slug.trim();
+    if !valid_slug(clean) {
+        return Err("invalid recipe slug".into());
+    }
+    let mut list = scan_recipes(vault);
+    let before = list.len();
+    list.retain(|r| r.slug != clean);
+    if list.len() == before {
+        return Err(format!("no workflow recipe named \"{clean}\""));
+    }
+    write_recipes_file(vault, &list)?;
+    if vault.join(".git").exists() {
+        let _ = crate::git::snapshot(vault, &format!("hub: remove recipe {clean}"));
+    }
+    Ok(())
+}
+
+fn find_installed_slug(items: &[HubResource], needles: &[&str]) -> Option<String> {
+    for needle in needles {
+        let n_low = needle.to_lowercase();
+        if let Some(hit) = items
+            .iter()
+            .find(|r| r.slug.to_lowercase() == n_low || r.repo.to_lowercase().contains(&n_low))
+        {
+            return Some(hit.slug.clone());
+        }
+    }
+    None
+}
+
+/// Detect installed Hub resources and auto-create curated multi-step workflow recipes
+/// without overwriting any existing recipes saved by the user.
+pub fn bootstrap_recipes(vault: &Path) -> Result<Vec<HubRecipe>, String> {
+    if !vault.is_dir() {
+        return Err("the memory vault does not exist".into());
+    }
+    let items = scan(vault);
+    let mut recipes = scan_recipes(vault);
+    let existing_slugs: HashSet<String> = recipes.iter().map(|r| r.slug.clone()).collect();
+    let mut added = 0usize;
+
+    let step = |needles: &[&str], role: &str, instruction: &str, item: &str| -> Option<RecipeStep> {
+        find_installed_slug(&items, needles).map(|resource| RecipeStep {
+            resource,
+            role: role.into(),
+            instruction: instruction.into(),
+            item: item.into(),
+        })
+    };
+
+    let candidates = [
+        (
+            "web-design-craft",
+            "Web UI Design & Craft",
+            "End-to-end web design pipeline: choose a design spec, apply layout taste rules, pull animated React components, and run a critique/jury pass.",
+            "Web UI Craft",
+            true,
+            vec![
+                "website", "landing page", "saas", "pricing", "ui", "web app", "dashboard", "redesign", "design system", "frontend", "page",
+            ],
+            vec![
+                step(&["awesome-design-md"], "Spec", "Search and pick one brand DESIGN.md system for color tokens, typography, and spacing.", ""),
+                step(&["hallmark"], "Layout", "Apply Hallmark anti-slop structural themes and layout gates matching the job.", ""),
+                step(&["taste-skill"], "Taste", "Enforce Taste Skill rules: balanced density, real media, restraint on effects, browser verification.", ""),
+                step(&["react-bits"], "Components", "Pull only the specific interactive/text components needed instead of writing boilerplate.", ""),
+                step(&["impeccable"], "Critique", "Run Impeccable polish/critique/audit checks to eliminate generic AI tells.", ""),
+                step(&["juliobsz/skills", "juliobsz-skills", "awwwards", "skills"], "Jury", "Run /awwwards or /jury visual bar review before final delivery.", ""),
+            ],
+        ),
+        (
+            "reference-to-original",
+            "Reference Teardown to Original",
+            "Tear down an inspiring reference URL in a real browser, re-skin with a distinct DESIGN.md palette, and audit the original result.",
+            "Reference & Cloning",
+            false,
+            vec![
+                "clone", "reference site", "teardown", "inspired by", "recreate", "reskin", "re-skin", "extract shader", "reverse engineer", "copy site",
+            ],
+            vec![
+                step(&["site-clone"], "Clone", "Inspect the target URL, measure layout/runtime effects, and produce an initial teardown.", ""),
+                step(&["awesome-design-md"], "Spec", "Select a fresh DESIGN.md system to re-skin tokens and typography cleanly.", ""),
+                step(&["taste-skill"], "Taste", "Apply Taste Skill restraint and remix copy/media so the build becomes original.", ""),
+                step(&["impeccable"], "Critique", "Audit contrast, spacing, and visual hierarchy with Impeccable.", ""),
+            ],
+        ),
+        (
+            "3d-hero-pipeline",
+            "3D Blender to Interactive Web Hero",
+            "Model mechanical assemblies or architectural scenes procedurally in Blender Python and wire interactive GLB/Three.js web heroes.",
+            "3D & Blender",
+            false,
+            vec![
+                "3d", "blender", "three.js", "threejs", "webgl", "interactive hero", "gltf", "glb", "mechanism", "cad", "scene", "bpy",
+            ],
+            vec![
+                step(&["anymachine"], "3D Mechanism", "Use AnyMachine PIPELINE.md and reference assemblies for articulated rigs and collision-checked GLB export.", ""),
+                step(&["blueprint"], "3D Architecture", "Use Blueprint's Blender Python patterns for numbers-first geometry, materials, and staged builds.", ""),
+                step(&["blender-to-web"], "Web Hero", "Follow Blender to Web asset contracts to bring the .glb into an interactive Three.js/spring web hero.", ""),
+            ],
+        ),
+        (
+            "code-explainer-video",
+            "Code-Driven Motion & Explainer Video",
+            "Choreograph continuous interactive motion or render deterministic procedural canvas explainer videos to MP4.",
+            "Motion & Video",
+            false,
+            vec![
+                "video", "explainer", "mp4", "motion graphics", "animation", "choreography", "canvas", "launch video", "promo", "demo video", "scroll animation",
+            ],
+            vec![
+                step(&["oil-motion"], "Choreography", "Design key frames and scroll/cursor timeline coupling with Oil Motion references.", ""),
+                step(&["animate"], "Renderer", "Build a deterministic procedural <canvas> story and render to MP4 with Playwright + ffmpeg.", ""),
+            ],
+        ),
+    ];
+
+    for (slug, name, desc, stack, pinned, triggers, raw_steps) in candidates {
+        if existing_slugs.contains(slug) {
+            continue;
+        }
+        let steps: Vec<RecipeStep> = raw_steps.into_iter().flatten().collect();
+        if steps.len() < 2 {
+            continue;
+        }
+        recipes.push(HubRecipe {
+            slug: slug.into(),
+            name: name.into(),
+            description: desc.into(),
+            stack: stack.into(),
+            triggers: triggers.into_iter().map(String::from).collect(),
+            steps,
+            pinned,
+        });
+        added += 1;
+    }
+
+    if added > 0 {
+        write_recipes_file(vault, &recipes)?;
+        if vault.join(".git").exists() {
+            let _ = crate::git::snapshot(vault, &format!("hub: bootstrap {added} workflow recipe(s)"));
+        }
+    }
+    Ok(scan_recipes(vault))
+}
+
+const PLAN_STOPWORDS: &[&str] = &[
+    "the", "and", "for", "with", "build", "make", "create", "from", "that", "this", "into", "using", "need", "want", "our", "your", "can", "help", "app", "new",
+];
+
+/// Route a natural-language task to the best matching workflow recipe(s) and relevant Hub resources.
+pub fn plan_for_task(vault: &Path, task: &str) -> HubPlanResult {
+    let task_low = task.trim().to_lowercase();
+    let tokens: Vec<String> = task_low
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_' && c != '.')
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.chars().count() >= 2 && !PLAN_STOPWORDS.contains(&s.as_str()))
+        .collect();
+
+    let mut scored_recipes: Vec<(HubRecipe, usize)> = vec![];
+    for r in scan_recipes(vault) {
+        let mut sc = 0usize;
+        for trig in &r.triggers {
+            let t_low = trig.to_lowercase();
+            if task_low.contains(&t_low) {
+                sc += 6;
+            } else if tokens.iter().any(|tok| t_low.contains(tok.as_str())) {
+                sc += 4;
+            }
+        }
+        let name_stack = format!("{} {} {}", r.slug, r.name, r.stack).to_lowercase();
+        let desc_low = r.description.to_lowercase();
+        for tok in &tokens {
+            if name_stack.contains(tok.as_str()) {
+                sc += 3;
+            }
+            if desc_low.contains(tok.as_str()) {
+                sc += 1;
+            }
+        }
+        if sc > 0 {
+            scored_recipes.push((r, sc + usize::from(false)));
+        }
+    }
+    scored_recipes.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.pinned.cmp(&a.0.pinned)).then(a.0.name.cmp(&b.0.name)));
+    scored_recipes.truncate(2);
+
+    let recipe_slugs: HashSet<String> = scored_recipes
+        .iter()
+        .flat_map(|(r, _)| r.steps.iter().map(|s| s.resource.to_lowercase()))
+        .collect();
+    let search_q = if tokens.is_empty() { task.to_string() } else { tokens.join(" ") };
+    let extra_hits: Vec<HubSearchHit> = search(vault, &search_q, None, None, 10)
+        .into_iter()
+        .filter(|h| !recipe_slugs.contains(&h.resource_slug.to_lowercase()) || h.matched_subitem.is_some())
+        .take(4)
+        .collect();
+
+    HubPlanResult {
+        recipes: scored_recipes,
+        resources: extra_hits,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1194,23 +1921,24 @@ mod tests {
         fs::write(tool_repo.join("package.json"), r#"{"name":"anymachine","description":"Shader & procedural motion generator","bin":{"anymachine":"bin/cli.js"}}"#).unwrap();
         fs::write(tool_repo.join("README.md"), "# AnyMachine\n\nProcedural graphics CLI.\n\n```bash\nnpx anymachine init\n```\n").unwrap();
 
-        let res1 = ingest_sources(&vault, &ref_repo.to_string_lossy(), "Design Studio");
-        let res2 = ingest_sources(&vault, &lib_repo.to_string_lossy(), "Design Studio");
-        let res3 = ingest_sources(&vault, &skill_repo.to_string_lossy(), "Design Studio");
+        let res1 = ingest_sources(&vault, &ref_repo.to_string_lossy(), "Web UI Craft");
+        let res2 = ingest_sources(&vault, &lib_repo.to_string_lossy(), "Web UI Craft");
+        let res3 = ingest_sources(&vault, &skill_repo.to_string_lossy(), "Web UI Craft");
         let res4 = ingest_sources(&vault, &tool_repo.to_string_lossy(), "");
         assert_eq!(res1.imported[0].kind, "reference");
         assert_eq!(res2.imported[0].kind, "library");
         assert_eq!(res2.imported[0].run_cmd, "npx jsrepo add react-bits");
         assert_eq!(res3.imported[0].kind, "skill");
         assert_eq!(res4.imported[0].kind, "tool");
+        assert_eq!(res4.imported[0].stack, "3D & Blender");
 
         let st = stacks(&vault);
-        assert_eq!(st[0].name, "Design Studio");
+        assert_eq!(st[0].name, "Web UI Craft");
         assert_eq!(st[0].count, 3);
         assert_eq!(st[0].subitem_count, 6);
 
         // Search finds individual sub-items
-        let hits = search(&vault, "spotlight", Some("Design Studio"), None, 10);
+        let hits = search(&vault, "spotlight", Some("Web UI Craft"), None, 10);
         assert_eq!(hits[0].resource_slug, "react-bits");
         assert_eq!(hits[0].matched_subitem.as_ref().unwrap().name, "spotlightcard");
 
@@ -1227,6 +1955,112 @@ mod tests {
 
         delete_resource(&vault, "anymachine").unwrap();
         assert!(!note_path(&vault, "anymachine").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clean_indexer_strips_html_skips_noise_organizes_stacks_and_routes_recipes() {
+        let root = tmp("stage3");
+        let vault = root.join("vault");
+        memory::init_vault(&vault).unwrap();
+
+        // Generic repo name disambiguation
+        assert_eq!(
+            slug_from_source("https://github.com/juliobsz/skills", "", Path::new(".")),
+            "juliobsz-skills"
+        );
+
+        // Taste-skill style HTML + &nbsp; README + skill pack
+        let taste_dir = root.join("taste-skill");
+        fs::create_dir_all(taste_dir.join("skills/design")).unwrap();
+        fs::create_dir_all(taste_dir.join("tests/fixtures")).unwrap();
+        fs::write(
+            taste_dir.join("README.md"),
+            "<p align=\"center\">logo</p>\n\n&nbsp;\n\n**Taste Skill** builds clean high-craft interfaces.\n\n```bash\nnpx skills add Leonxlnx/taste-skill\n```\n",
+        )
+        .unwrap();
+        fs::write(taste_dir.join("skills/design/SKILL.md"), "---\nname: taste-design\ndescription: Visual taste rules\n---\nCheck alignment.\n").unwrap();
+        fs::write(taste_dir.join("tests/fixtures/bad.tsx"), "export const Bad = () => null;").unwrap();
+
+        // Oil-motion style README.en.md + root SKILL.md + scripts noise
+        let oil_dir = root.join("oil-motion");
+        fs::create_dir_all(oil_dir.join("scripts/credential-ui/src")).unwrap();
+        fs::create_dir_all(oil_dir.join("references")).unwrap();
+        fs::write(oil_dir.join("README.md"), "**中文** · [English](./README.en.md)\n").unwrap();
+        fs::write(oil_dir.join("README.en.md"), "[中文](./README.md) · **English**\n\nOil Motion connects continuous animation to scroll and pointer input.\n").unwrap();
+        fs::write(oil_dir.join("SKILL.md"), "---\nname: oil-motion\ndescription: Interactive motion timeline skill\n---\nInstructions.\n").unwrap();
+        fs::write(oil_dir.join("references/timeline.md"), "# Timeline Controller\nScroll mapping guide.\n").unwrap();
+        fs::write(oil_dir.join("scripts/credential-ui/src/cli.ts"), "export const cli = 1;").unwrap();
+
+        // Animate + Blueprint + Blender-to-web + AnyMachine
+        let anim_dir = root.join("animate");
+        fs::create_dir_all(anim_dir.join("skills/animate")).unwrap();
+        fs::write(anim_dir.join("README.md"), "<h1 align=\"center\">Animate</h1>\n<p>Procedural canvas MP4 explainer videos.</p>\n").unwrap();
+        fs::write(anim_dir.join("skills/animate/SKILL.md"), "---\nname: animate\ndescription: Canvas to MP4\n---\nSteps.\n").unwrap();
+
+        let any_dir = root.join("anymachine");
+        fs::create_dir_all(any_dir.join("stilt")).unwrap();
+        fs::write(any_dir.join("README.md"), "# AnyMachine\n\nWorking machines built in Blender Python.\n").unwrap();
+        fs::write(any_dir.join("PIPELINE.md"), "# Pipeline\n\nReference sheet -> bpy parts -> GLB check.\n").unwrap();
+        fs::write(any_dir.join("stilt/NOTES.md"), "# Stilt\n\n30m hydraulic walker assembly.\n").unwrap();
+
+        let b2w_dir = root.join("blender-to-web");
+        fs::create_dir_all(b2w_dir.join("skills/b2w")).unwrap();
+        fs::write(b2w_dir.join("README.md"), "# Blender to Web\n\nTurn Blender .glb scenes into Three.js heroes.\n").unwrap();
+        fs::write(b2w_dir.join("skills/b2w/SKILL.md"), "---\nname: b2w\ndescription: Interactive 3D web hero\n---\nSteps.\n").unwrap();
+
+        // Impeccable + Hallmark (skills with refs shouldn't become "reference")
+        let imp_dir = root.join("impeccable");
+        fs::create_dir_all(imp_dir.join("skills/impeccable/reference")).unwrap();
+        fs::create_dir_all(imp_dir.join("tests/fixtures")).unwrap();
+        fs::write(imp_dir.join("README.md"), "# Impeccable\n\nDesign critique & polish prompts.\n").unwrap();
+        fs::write(imp_dir.join("skills/impeccable/SKILL.md"), "---\nname: impeccable\ndescription: Critique & polish\n---\nAudit.\n").unwrap();
+        fs::write(imp_dir.join("skills/impeccable/reference/design-audit.md"), "# Audit\nContrast.\n").unwrap();
+        fs::write(imp_dir.join("tests/fixtures/_app.tsx"), "export default function App() { return null; }").unwrap();
+
+        for d in [&taste_dir, &oil_dir, &anim_dir, &any_dir, &b2w_dir, &imp_dir] {
+            ingest_sources(&vault, &d.to_string_lossy(), "Design Studio");
+        }
+        // Reindex & auto-organize into the 4 clean stacks
+        let items = reindex_all(&vault, true).unwrap();
+        let by_slug: BTreeMap<String, HubResource> = items.into_iter().map(|r| (r.slug.clone(), r)).collect();
+
+        assert_eq!(by_slug["taste-skill"].stack, "Web UI Craft");
+        assert!(by_slug["taste-skill"].description.starts_with("Taste Skill builds clean"));
+        assert!(!by_slug["taste-skill"].subitems.iter().any(|s| s.rel_path.contains("tests")));
+
+        assert_eq!(by_slug["oil-motion"].kind, "skill");
+        assert_eq!(by_slug["oil-motion"].stack, "Motion & Video");
+        assert!(by_slug["oil-motion"].description.contains("Oil Motion connects continuous animation"));
+        assert!(!by_slug["oil-motion"].subitems.iter().any(|s| s.rel_path.contains("scripts")));
+        assert!(by_slug["oil-motion"].subitems.iter().any(|s| s.name == "timeline"));
+
+        assert_eq!(by_slug["animate"].description, "Procedural canvas MP4 explainer videos.");
+        assert_eq!(by_slug["anymachine"].stack, "3D & Blender");
+        assert!(by_slug["anymachine"].subitems.iter().any(|s| s.name == "pipeline"));
+        assert!(by_slug["anymachine"].subitems.iter().any(|s| s.name == "stilt"));
+        assert_eq!(by_slug["impeccable"].kind, "skill");
+        assert!(!by_slug["impeccable"].subitems.iter().any(|s| s.rel_path.contains("_app.tsx")));
+
+        let recipes = bootstrap_recipes(&vault).unwrap();
+        assert!(recipes.iter().any(|r| r.slug == "web-design-craft"));
+        assert!(recipes.iter().any(|r| r.slug == "3d-hero-pipeline"));
+        assert!(recipes.iter().any(|r| r.slug == "code-explainer-video"));
+
+        // Bootstrap is idempotent and preserves custom edits
+        let mut custom = recipes.into_iter().find(|r| r.slug == "3d-hero-pipeline").unwrap();
+        custom.description = "Custom edited 3D pipeline".into();
+        save_recipe(&vault, custom).unwrap();
+        let after = bootstrap_recipes(&vault).unwrap();
+        assert_eq!(after.iter().find(|r| r.slug == "3d-hero-pipeline").unwrap().description, "Custom edited 3D pipeline");
+
+        // Task routing picks the right pipeline
+        let plan_3d = plan_for_task(&vault, "build an interactive 3D hero scene from Blender");
+        assert_eq!(plan_3d.recipes[0].0.slug, "3d-hero-pipeline");
+
+        let plan_vid = plan_for_task(&vault, "create a launch explainer video rendered to mp4");
+        assert_eq!(plan_vid.recipes[0].0.slug, "code-explainer-video");
 
         let _ = fs::remove_dir_all(&root);
     }

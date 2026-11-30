@@ -3,9 +3,10 @@ import type { HubKind, HubResource } from "./ipc";
 export const HUB_KINDS: HubKind[] = ["skill", "reference", "library", "tool"];
 
 export const DEFAULT_HUB_STACKS = [
-  "Design Studio",
-  "3D & Motion",
-  "Frontend & UI",
+  "Web UI Craft",
+  "Reference & Cloning",
+  "Motion & Video",
+  "3D & Blender",
   "AI & Agents",
   "Backend & APIs",
   "Testing & QA",
@@ -49,7 +50,7 @@ export function matchesHubQuery(item: HubResource, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   if (
-    [item.slug, item.name, item.stack, item.description, item.tags.join(" "), item.install_cmd, item.run_cmd]
+    [item.slug, item.name, item.stack, item.role, item.description, item.tags.join(" "), item.install_cmd, item.run_cmd]
       .some((f) => f.toLowerCase().includes(q))
   ) {
     return true;

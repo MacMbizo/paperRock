@@ -1478,6 +1478,34 @@ fn hub_read_subitem(app: tauri::AppHandle, slug: String, item: String) -> Result
 }
 
 #[tauri::command]
+async fn hub_reindex_all(app: tauri::AppHandle, reorganize_stacks: bool) -> Result<Vec<hub::HubResource>, String> {
+    let vault = vault_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || hub::reindex_all(&vault, reorganize_stacks))
+        .await
+        .map_err(|e| format!("hub reindex failed: {e}"))?
+}
+
+#[tauri::command]
+fn hub_recipes_list(app: tauri::AppHandle) -> Result<Vec<hub::HubRecipe>, String> {
+    Ok(hub::scan_recipes(&vault_of(&app)?))
+}
+
+#[tauri::command]
+fn hub_recipe_save(app: tauri::AppHandle, recipe: hub::HubRecipe) -> Result<hub::HubRecipe, String> {
+    hub::save_recipe(&vault_of(&app)?, recipe)
+}
+
+#[tauri::command]
+fn hub_recipe_delete(app: tauri::AppHandle, slug: String) -> Result<(), String> {
+    hub::delete_recipe(&vault_of(&app)?, &slug)
+}
+
+#[tauri::command]
+fn hub_bootstrap_recipes(app: tauri::AppHandle) -> Result<Vec<hub::HubRecipe>, String> {
+    hub::bootstrap_recipes(&vault_of(&app)?)
+}
+
+#[tauri::command]
 fn memory_health(app: tauri::AppHandle) -> Result<memory::Health, String> {
     Ok(memory::health(&vault_of(&app)?))
 }
@@ -1983,6 +2011,11 @@ pub fn run() {
             hub_delete,
             hub_sync,
             hub_read_subitem,
+            hub_reindex_all,
+            hub_recipes_list,
+            hub_recipe_save,
+            hub_recipe_delete,
+            hub_bootstrap_recipes,
             memory_health,
             memory_create,
             claude_mcp_status,

@@ -48,6 +48,7 @@ function HubResourceCard({
   const [name, setName] = useState(res.name);
   const [kind, setKind] = useState<ipc.HubKind>(res.kind);
   const [stack, setStack] = useState(res.stack);
+  const [role, setRole] = useState(res.role);
   const [description, setDescription] = useState(res.description);
   const [installCmd, setInstallCmd] = useState(res.install_cmd);
   const [runCmd, setRunCmd] = useState(res.run_cmd);
@@ -111,6 +112,7 @@ function HubResourceCard({
         name,
         kind,
         stack,
+        role: role.trim(),
         description,
         install_cmd: installCmd,
         run_cmd: runCmd,
@@ -204,6 +206,11 @@ function HubResourceCard({
             <span className="text-[11px] px-1.5 py-0.5 rounded" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
               {hubKindLabel(res.kind)}
             </span>
+            {res.role && (
+              <span className="text-[11px] px-1.5 py-0.5 rounded font-medium" style={{ background: "var(--bg-hover)", color: "var(--fg)" }}>
+                {res.role}
+              </span>
+            )}
             <span className="text-[11px] px-1.5 py-0.5 rounded" style={{ background: "var(--bg-hover)", color: "var(--fg-dim)" }}>
               {res.stack || "General"}
             </span>
@@ -287,7 +294,7 @@ function HubResourceCard({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
             <label className="text-xs" style={dim}>Display name
               <input className={field + " mt-0.5"} style={border} value={name} onChange={(e) => setName(e.target.value)} />
             </label>
@@ -300,6 +307,9 @@ function HubResourceCard({
             </label>
             <label className="text-xs" style={dim}>Stack / Toolbox
               <input className={field + " mt-0.5"} style={border} list="hub-stacks" value={stack} onChange={(e) => setStack(e.target.value)} />
+            </label>
+            <label className="text-xs" style={dim}>Role / Stage
+              <input className={field + " mt-0.5"} style={border} placeholder="Spec, Critique, 3D..." value={role} onChange={(e) => setRole(e.target.value)} />
             </label>
           </div>
 
@@ -444,17 +454,21 @@ export function HubView({
   onToast: (t?: Toast) => void;
 }) {
   const [items, setItems] = useState<ipc.HubResource[]>([]);
+  const [recipes, setRecipes] = useState<ipc.HubRecipe[]>([]);
   const [loading, setLoading] = useState(true);
+  const [reindexing, setReindexing] = useState(false);
   const [err, setErr] = useState("");
   const [query, setQuery] = useState("");
   const [selectedStack, setSelectedStack] = useState("all");
   const [kindFilter, setKindFilter] = useState<"all" | ipc.HubKind>("all");
   const [openSlugState, setOpenSlugState] = useState<{ forFocus: string | null; slug: string | null } | null>(null);
+  const [openRecipeSlug, setOpenRecipeSlug] = useState<string | null>(null);
+  const [copiedRecipe, setCopiedRecipe] = useState<string | null>(null);
 
   // Paste multi-URL / local repo importer
   const [ingestOpen, setIngestOpen] = useState(false);
   const [rawSources, setRawSources] = useState("");
-  const [ingestStack, setIngestStack] = useState("Design Studio");
+  const [ingestStack, setIngestStack] = useState("");
   const [ingestBusy, setIngestBusy] = useState(false);
   const [ingestFailures, setIngestFailures] = useState<ipc.HubIngestFailure[]>([]);
 
@@ -462,12 +476,21 @@ export function HubView({
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newKind, setNewKind] = useState<ipc.HubKind>("tool");
-  const [newStack, setNewStack] = useState("Design Studio");
+  const [newStack, setNewStack] = useState("Web UI Craft");
   const [newDesc, setNewDesc] = useState("");
   const [newRepo, setNewRepo] = useState("");
   const [newRun, setNewRun] = useState("");
   const [newBody, setNewBody] = useState("");
   const [saving, setSaving] = useState(false);
+
+  // Manual recipe creation
+  const [recipeFormOpen, setRecipeFormOpen] = useState(false);
+  const [recName, setRecName] = useState("");
+  const [recStack, setRecStack] = useState("Web UI Craft");
+  const [recDesc, setRecDesc] = useState("");
+  const [recTriggers, setRecTriggers] = useState("");
+  const [recSteps, setRecSteps] = useState<ipc.HubRecipeStep[]>([{ resource: "", role: "", instruction: "", item: "" }]);
+  const [recSaving, setRecSaving] = useState(false);
 
   const openSlug =
     openSlugState && openSlugState.forFocus === (focusSlug ?? null)
@@ -477,8 +500,9 @@ export function HubView({
 
   const load = useCallback(async () => {
     try {
-      const list = await ipc.hubList();
+      const [list, recs] = await Promise.all([ipc.hubList(), ipc.hubRecipesList()]);
       setItems(list);
+      setRecipes(recs);
       setErr("");
     } catch (e) {
       setErr(friendlyError(e));
@@ -489,11 +513,11 @@ export function HubView({
 
   useEffect(() => {
     let live = true;
-    ipc
-      .hubList()
-      .then((list) => {
+    Promise.all([ipc.hubList(), ipc.hubRecipesList()])
+      .then(([list, recs]) => {
         if (!live) return;
         setItems(list);
+        setRecipes(recs);
         setErr("");
         setLoading(false);
       })
@@ -561,6 +585,106 @@ export function HubView({
     }
   };
 
+  const reindexAndOrganize = async () => {
+    if (reindexing) return;
+    setReindexing(true);
+    setErr("");
+    try {
+      const updated = await ipc.hubReindexAll(true);
+      const recs = await ipc.hubBootstrapRecipes();
+      setItems(updated);
+      setRecipes(recs);
+      onChanged();
+      onToast({ text: `Re-indexed ${updated.length} resource(s) and ${recs.length} workflow recipe(s).` });
+    } catch (e) {
+      setErr(friendlyError(e));
+    } finally {
+      setReindexing(false);
+    }
+  };
+
+  const bootstrapOnly = async () => {
+    try {
+      const recs = await ipc.hubBootstrapRecipes();
+      setRecipes(recs);
+      onToast({ text: `Workflow recipes ready (${recs.length}).` });
+    } catch (e) {
+      setErr(friendlyError(e));
+    }
+  };
+
+  const copyRecipeCall = async (slug: string) => {
+    try {
+      await navigator.clipboard.writeText(`hub_get("recipe:${slug}")`);
+      setCopiedRecipe(slug);
+      window.setTimeout(() => setCopiedRecipe((cur) => (cur === slug ? null : cur)), 1800);
+    } catch {
+      // clipboard unavailable
+    }
+  };
+
+  const removeRecipe = async (rec: ipc.HubRecipe) => {
+    const ok = await askConfirm({
+      title: `Remove recipe "${rec.name}"?`,
+      message: "You can recreate or auto-generate default recipes anytime.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await ipc.hubRecipeDelete(rec.slug);
+      await load();
+      onToast({ text: `Removed recipe "${rec.name}".` });
+    } catch (e) {
+      setErr(friendlyError(e));
+    }
+  };
+
+  const saveNewRecipe = async () => {
+    const validSteps = recSteps.filter((s) => s.resource.trim().length > 0);
+    if (!recName.trim() || !recDesc.trim() || validSteps.length === 0) {
+      setErr("Add a recipe name, summary, and at least one Hub resource step.");
+      return;
+    }
+    setRecSaving(true);
+    setErr("");
+    try {
+      const saved = await ipc.hubRecipeSave({
+        slug: "",
+        name: recName.trim(),
+        description: recDesc.trim(),
+        stack: recStack.trim() || "General",
+        triggers: parseTags(recTriggers),
+        steps: validSteps.map((s) => ({
+          resource: s.resource.trim(),
+          role: s.role.trim(),
+          instruction: s.instruction.trim() || `Apply ${s.resource.trim()}`,
+          item: s.item.trim(),
+        })),
+        pinned: false,
+      });
+      setRecipeFormOpen(false);
+      setRecName("");
+      setRecDesc("");
+      setRecTriggers("");
+      setRecSteps([{ resource: "", role: "", instruction: "", item: "" }]);
+      await load();
+      setOpenRecipeSlug(saved.slug);
+      onToast({ text: `Saved workflow recipe "${saved.name}".` });
+    } catch (e) {
+      setErr(friendlyError(e));
+    } finally {
+      setRecSaving(false);
+    }
+  };
+
+  const jumpToResource = (slug: string) => {
+    setSelectedStack("all");
+    setKindFilter("all");
+    setQuery("");
+    setOpenSlug(slug);
+  };
+
   const createManual = async () => {
     if (!newName.trim() || !newDesc.trim()) {
       setErr("Add both a name and a one-line summary.");
@@ -574,6 +698,7 @@ export function HubView({
         name: newName.trim(),
         kind: newKind,
         stack: newStack.trim() || "General",
+        role: "",
         description: newDesc.trim(),
         repo: newRepo.trim(),
         commit: "",
@@ -618,7 +743,7 @@ export function HubView({
       </datalist>
 
       <p className="text-xs mb-3" style={dim}>
-        Register external GitHub design systems (<span className="font-mono">DESIGN.md</span>), component/motion libraries, skill packs, and CLI tools. Connected AIs browse stacks via <span className="font-mono">hub_stacks</span> / <span className="font-mono">hub_search</span> and fetch one item at a time via <span className="font-mono">hub_get</span> — keeping {totalSubitems.toLocaleString()} indexed sub-items out of context until needed.
+        Register external GitHub design systems (<span className="font-mono">DESIGN.md</span>), component/motion libraries, skill packs, and CLI tools. Connected AIs route tasks via <span className="font-mono">hub_plan</span> / <span className="font-mono">hub_search</span> and fetch one item at a time via <span className="font-mono">hub_get</span> — keeping {totalSubitems.toLocaleString()} indexed sub-items out of context until needed.
       </p>
 
       {err && <div role="alert" className="mb-3 p-2.5 rounded text-sm error-box">{err}</div>}
@@ -653,6 +778,7 @@ export function HubView({
           onClick={() => {
             setIngestOpen((v) => !v);
             setCreateOpen(false);
+            setRecipeFormOpen(false);
           }}
         >
           + Add repos / paste list
@@ -664,11 +790,209 @@ export function HubView({
           onClick={() => {
             setCreateOpen((v) => !v);
             setIngestOpen(false);
+            setRecipeFormOpen(false);
           }}
         >
           + New tool card
         </button>
+        {items.length > 0 && (
+          <button
+            type="button"
+            className={secondary + " text-xs !py-1"}
+            style={border}
+            disabled={reindexing}
+            title="Offline re-index cached repos, strip noisy sub-items, classify into clean stacks, and build recipes"
+            onClick={() => void reindexAndOrganize()}
+          >
+            {reindexing ? "Organizing…" : "Re-index & organize"}
+          </button>
+        )}
       </div>
+
+      {items.length > 0 && (
+        <div className="ui-card p-3 mb-3 space-y-2" style={{ background: "var(--bg-side)" }}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold">Workflow Recipes ({recipes.length})</span>
+            <span className="text-[11px]" style={dim}>Ordered pipelines routed via <span className="font-mono">hub_plan(task)</span></span>
+            <div className="ml-auto flex items-center gap-1.5">
+              <button
+                type="button"
+                className="text-[11px] px-2 py-0.5 rounded border hover:bg-[var(--bg-hover)]"
+                style={border}
+                onClick={() => void bootstrapOnly()}
+              >
+                Auto-generate
+              </button>
+              <button
+                type="button"
+                className="text-[11px] px-2 py-0.5 rounded border hover:bg-[var(--bg-hover)]"
+                style={border}
+                onClick={() => {
+                  setRecipeFormOpen((v) => !v);
+                  setCreateOpen(false);
+                  setIngestOpen(false);
+                  if (!recSteps[0]?.resource && items[0]) {
+                    setRecSteps([{ resource: items[0].slug, role: items[0].role || "", instruction: "", item: "" }]);
+                  }
+                }}
+              >
+                + New recipe
+              </button>
+            </div>
+          </div>
+
+          {recipeFormOpen && (
+            <div className="rounded border p-2.5 space-y-2 text-xs" style={{ ...border, background: "var(--bg)" }}>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <label>Recipe name
+                  <input className={field + " mt-0.5"} style={border} placeholder="e.g. Product Launch UI" value={recName} onChange={(e) => setRecName(e.target.value)} />
+                </label>
+                <label>Primary stack
+                  <input className={field + " mt-0.5"} style={border} list="hub-stacks" value={recStack} onChange={(e) => setRecStack(e.target.value)} />
+                </label>
+                <label>Task triggers (comma separated)
+                  <input className={field + " mt-0.5"} style={border} placeholder="landing page, hero, saas" value={recTriggers} onChange={(e) => setRecTriggers(e.target.value)} />
+                </label>
+              </div>
+              <label className="block">Summary
+                <input className={field + " mt-0.5"} style={border} placeholder="When an AI should follow this pipeline" value={recDesc} onChange={(e) => setRecDesc(e.target.value)} />
+              </label>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span style={dim}>Ordered steps</span>
+                  <button
+                    type="button"
+                    className="underline text-[11px]"
+                    style={{ color: "var(--accent)" }}
+                    onClick={() => setRecSteps((prev) => [...prev, { resource: items[0]?.slug || "", role: "", instruction: "", item: "" }])}
+                  >
+                    + Add step
+                  </button>
+                </div>
+                {recSteps.map((st, idx) => (
+                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
+                    <select
+                      className="sm:col-span-3 px-2 py-1 rounded border bg-transparent text-xs"
+                      style={border}
+                      value={st.resource}
+                      onChange={(e) => setRecSteps((prev) => prev.map((x, i) => (i === idx ? { ...x, resource: e.target.value } : x)))}
+                    >
+                      <option value="">Choose resource…</option>
+                      {items.map((it) => (
+                        <option key={it.slug} value={it.slug}>{it.slug}</option>
+                      ))}
+                    </select>
+                    <input
+                      className="sm:col-span-2 px-2 py-1 rounded border bg-transparent text-xs"
+                      style={border}
+                      placeholder="Role (Spec, 3D…)"
+                      value={st.role}
+                      onChange={(e) => setRecSteps((prev) => prev.map((x, i) => (i === idx ? { ...x, role: e.target.value } : x)))}
+                    />
+                    <input
+                      className="sm:col-span-6 px-2 py-1 rounded border bg-transparent text-xs"
+                      style={border}
+                      placeholder="Instruction for this step"
+                      value={st.instruction}
+                      onChange={(e) => setRecSteps((prev) => prev.map((x, i) => (i === idx ? { ...x, instruction: e.target.value } : x)))}
+                    />
+                    <button
+                      type="button"
+                      className="sm:col-span-1 text-xs text-center"
+                      style={{ color: "var(--danger)" }}
+                      disabled={recSteps.length <= 1}
+                      onClick={() => setRecSteps((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <button type="button" className={primary + " text-xs !py-1"} style={{ background: "var(--accent)" }} disabled={recSaving} onClick={() => void saveNewRecipe()}>
+                  {recSaving ? "Saving…" : "Save recipe"}
+                </button>
+                <button type="button" className="text-xs px-2 py-1" onClick={() => setRecipeFormOpen(false)}>Cancel</button>
+              </div>
+            </div>
+          )}
+
+          {recipes.length === 0 ? (
+            <p className="text-xs" style={dim}>
+              No workflow recipes yet. Click <strong>Auto-generate</strong> or <strong>Re-index &amp; organize</strong> to build pipelines from your installed Hub resources.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              {recipes.map((rec) => {
+                const isOpen = openRecipeSlug === rec.slug;
+                return (
+                  <div key={rec.slug} className="rounded border p-2 text-xs" style={{ ...border, background: "var(--bg)" }}>
+                    <div className="flex items-start gap-1.5">
+                      <button
+                        type="button"
+                        className="flex-1 min-w-0 text-left"
+                        aria-expanded={isOpen}
+                        onClick={() => setOpenRecipeSlug(isOpen ? null : rec.slug)}
+                      >
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-medium">{rec.name}</span>
+                          <span className="text-[11px] px-1.5 py-0.5 rounded" style={{ background: "var(--bg-hover)", color: "var(--fg-dim)" }}>
+                            {rec.stack}
+                          </span>
+                          <span className="text-[11px]" style={dim}>
+                            {rec.steps.length} steps
+                          </span>
+                        </div>
+                        <div className="text-[11px] mt-0.5 line-clamp-1" style={dim}>{rec.description}</div>
+                      </button>
+                      <button
+                        type="button"
+                        className="text-[11px] font-mono px-1.5 py-0.5 rounded border hover:bg-[var(--bg-hover)] shrink-0"
+                        style={{ ...border, color: "var(--fg-dim)" }}
+                        onClick={() => void copyRecipeCall(rec.slug)}
+                      >
+                        {copiedRecipe === rec.slug ? "Copied!" : "Copy call"}
+                      </button>
+                      <button
+                        type="button"
+                        className="text-xs px-1 rounded hover:bg-[var(--bg-hover)] shrink-0"
+                        style={{ color: "var(--danger)" }}
+                        title={`Remove ${rec.name}`}
+                        onClick={() => void removeRecipe(rec)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                    {isOpen && (
+                      <ol className="mt-2 pt-2 border-t space-y-1" style={border}>
+                        {rec.steps.map((st, idx) => (
+                          <li key={`${st.resource}-${idx}`} className="flex items-start gap-1.5 text-[11px]">
+                            <span style={dim}>{idx + 1}.</span>
+                            {st.role && (
+                              <span className="px-1 rounded shrink-0" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
+                                {st.role}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              className="font-mono font-medium hover:underline shrink-0"
+                              style={{ color: "var(--accent)" }}
+                              onClick={() => jumpToResource(st.resource)}
+                            >
+                              {st.resource}
+                            </button>
+                            <span style={dim}>{st.instruction}</span>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {stackSummary.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 mb-3 pb-2.5 border-b text-xs" style={border} role="navigation" aria-label="Hub stacks">
@@ -832,7 +1156,7 @@ export function HubView({
       ) : (
         filtered.map((res) => (
           <HubResourceCard
-            key={`${res.slug}:${res.updated}:${res.pinned}:${res.stack}:${res.subitems.length}`}
+            key={`${res.slug}:${res.updated}:${res.pinned}:${res.stack}:${res.role}:${res.subitems.length}`}
             res={res}
             savedMemories={savedMemories}
             open={openSlug === res.slug}

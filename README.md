@@ -104,7 +104,7 @@ Implemented in [`src-tauri/src/mcp.rs`](src-tauri/src/mcp.rs):
 | `memory_forget` | Move an outdated memory to `_trash/` (recoverable). |
 | `list_library` | Filter available vault & workspace skills/agents by `kind`, `query`, or `category` (including `synthesized`). |
 | `get_skill` / `get_agent` | Load full `SKILL.md` / `AGENT.md` instructions, optionally bound to a `task`. |
-| `hub_stacks` / `hub_search` / `hub_get` | Browse Engineering Hub toolboxes (`Design Studio`, etc.), search components/specs, and fetch one tool card or sub-item + personal taste notes. |
+| `hub_plan` / `hub_stacks` / `hub_search` / `hub_get` | Route a natural-language task via multi-step Workflow Recipes (`hub_plan`), browse Engineering Hub stacks (`Web UI Craft`, `Reference & Cloning`, `Motion & Video`, `3D & Blender`), search components/specs, and fetch one resource card or sub-item + personal taste notes. |
 | `list_notes` / `read_note` / `search_notes` / `get_links` / `write_note` | Exposed only when launched with a notes workspace path (and `--allow-write` for `write_note`). |
 
 Also exposes MCP **Prompts** (`memory-briefing`, `save-lessons`, `skill-<name>`, `agent-<name>`) and **Resources** (`paperrock://memory/briefing`, `paperrock://skills/<name>`, `paperrock://agents/<name>`).
@@ -130,6 +130,7 @@ paperRock-memory/
 │   ├── synthesized/<slug>/     # Playbooks synthesized from captured memories (with revision history)
 │   └── <slug>/SKILL.md         # Imported or custom skills
 ├── agents/                     # Custom agent persona definitions
+├── hub/                        # Engineering Hub repo manifests, catalogs & _recipes.yaml workflows
 ├── _inbox/                     # Pending agent observations awaiting approval
 └── _trash/                     # Recoverable forgotten memories & deleted skills
 ```
@@ -155,7 +156,7 @@ npm run tauri dev
 ### Run Verification Suite
 
 ```bash
-# Rust unit tests (143 tests across memory, library, mcp, ide_setup, skills_engine, git)
+# Rust unit tests (152 tests across memory, library, hub, mcp, ide_setup, skills_engine, git)
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 
 # TypeScript, frontend Vitest suite, and Oxlint
