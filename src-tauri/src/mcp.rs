@@ -120,9 +120,29 @@ fn prompt_name(i: &library::Item) -> String {
 }
 
 const MEMORY_URI: &str = "paperrock://memory/briefing";
+const MAX_ADVERTISED_LIBRARY: usize = 20;
 
 fn library_items(ctx: &Ctx) -> Vec<library::Item> {
     library::scan_combined(ctx.vault.as_deref(), if ctx.has_workspace { Some(&ctx.root) } else { None })
+}
+
+/// Items advertised proactively via MCP `prompts/list` and `resources/list`.
+/// Small libraries expose all entries; large imported vaults (>20) advertise only pinned & synthesized items
+/// so IDEs are never flooded with 500+ prompts while every skill stays searchable via `list_library` and `get_skill`.
+fn advertised_library_items(ctx: &Ctx) -> Vec<library::Item> {
+    let mut items = library_items(ctx);
+    items.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then(b.synthesized.cmp(&a.synthesized))
+            .then(a.kind.cmp(&b.kind))
+            .then(a.name.cmp(&b.name))
+    });
+    if items.len() > MAX_ADVERTISED_LIBRARY {
+        items.retain(|i| i.pinned || i.synthesized);
+        items.truncate(MAX_ADVERTISED_LIBRARY);
+    }
+    items
 }
 
 fn resource_uri(i: &library::Item) -> String {
@@ -217,6 +237,15 @@ pub fn preview_briefing(
             count += 1;
         }
         if count > 0 {
+            if items.len() > count {
+                let note = format!(
+                    "({} total in library; use list_library with query or category to browse all)\n",
+                    items.len()
+                );
+                if out.len() + block.len() + note.len() <= 6500 {
+                    block.push_str(&note);
+                }
+            }
             out.push_str(&block);
         }
     }
@@ -499,7 +528,7 @@ pub fn handle(ctx: &Ctx, msg: &Value) -> Option<Value> {
         "ping" => reply(json!({})),
         "tools/list" => reply(json!({"tools": tool_defs(ctx)})),
         "prompts/list" => {
-            let mut prompts: Vec<Value> = library_items(ctx)
+            let mut prompts: Vec<Value> = advertised_library_items(ctx)
                 .iter()
                 .map(|i| {
                     json!({"name": prompt_name(i), "title": i.name, "description": i.description,
@@ -535,7 +564,7 @@ pub fn handle(ctx: &Ctx, msg: &Value) -> Option<Value> {
             }
         }
         "resources/list" => {
-            let mut resources: Vec<Value> = library_items(ctx)
+            let mut resources: Vec<Value> = advertised_library_items(ctx)
                 .iter()
                 .map(|i| json!({"uri": resource_uri(i), "name": prompt_name(i), "title": i.name, "description": i.description, "mimeType": "text/markdown"}))
                 .collect();
@@ -1281,5 +1310,97 @@ mod tests {
         assert_eq!(review_action(&v, "undo-reject", Some("likes-tea")).1, 0);
         assert_eq!(review_action(&v, "explode", None).1, 2);
         let _ = fs::remove_dir_all(&v);
+    }
+
+    #[test]
+    fn large_library_only_advertises_pinned_and_synthesized_in_prompts_and_resources() {
+        let mut c = with_vault("large-lib", "auto", false);
+        c.has_workspace = false;
+        let vault = c.vault.clone().unwrap();
+
+        for i in 0..25 {
+            library::save_vault_item_with_source(
+                &vault,
+                "skills",
+                &format!("imported-{i:02}"),
+                &format!("Imported helper {i}"),
+                "Follow steps.",
+                &[],
+                "",
+                &[],
+                "imported",
+                "",
+                "",
+                "General",
+                false,
+            )
+            .unwrap();
+        }
+        library::save_vault_item_with_source(
+            &vault,
+            "skills",
+            "core-pinned",
+            "Pinned rule",
+            "Pinned instructions.",
+            &[],
+            "",
+            &[],
+            "imported",
+            "",
+            "",
+            "General",
+            true,
+        )
+        .unwrap();
+        library::save_vault_item_with_source(
+            &vault,
+            "skills",
+            "my-synth",
+            "Synthesized rule",
+            "Synth instructions.",
+            &[],
+            "",
+            &[],
+            "synthesized",
+            "",
+            "",
+            "General",
+            false,
+        )
+        .unwrap();
+
+        let prompts = rpc(&c, json!({"jsonrpc":"2.0","id":1,"method":"prompts/list"}));
+        let pnames: Vec<&str> = prompts["result"]["prompts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(pnames, ["skill-core-pinned", "skill-my-synth", "memory-briefing", "save-lessons"]);
+
+        let res = rpc(&c, json!({"jsonrpc":"2.0","id":2,"method":"resources/list"}));
+        let uris: Vec<&str> = res["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["uri"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            uris,
+            [
+                "paperrock://skills/core-pinned",
+                "paperrock://skills/my-synth",
+                "paperrock://memory/briefing",
+            ]
+        );
+
+        // Unadvertised imported skills remain loadable on demand via tools, prompts, and resources.
+        assert!(tool_text_of(&c, "get_skill", json!({"name": "imported-07"})).contains("Follow steps."));
+        let got_p = rpc(&c, json!({"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"skill-imported-07"}}));
+        assert!(got_p["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("Follow steps."));
+        let got_r = rpc(&c, json!({"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"paperrock://skills/imported-07"}}));
+        assert!(got_r["result"]["contents"][0]["text"].as_str().unwrap().contains("Follow steps."));
+
+        let _ = fs::remove_dir_all(vault.parent().unwrap());
     }
 }
