@@ -2,7 +2,7 @@
 
 Local Tauri 2 desktop app for managing markdown files (Notion-like UI, WYSIWYG editing that saves plain `.md`, typed collections for agents/skills, AI summarise/categorise) and a private, git-backed **agent memory vault** that Claude Code and other MCP tools read and write (inbox for approval, privacy tiers, project exports, growth profile).
 
-**Read @PROJECT.md first, starting at the section "RESUME HERE"** (current state, build state, pending decisions, next steps). §10 covers the memory work and §11 the public-launch plan. Sections 5 and 8 are historical.
+**Read @PROJECT.md first, starting at the section "RESUME HERE"** (current state, build state, pending decisions, next steps). Background is in `docs/` and is read only when a task needs it: `docs/MEMORY-MILESTONE.md` (agent memory design), `docs/LAUNCH-PLAN.md` (public launch), `docs/HISTORY.md` (original plan, milestones 1-6). Keep PROJECT.md short: it loads every session; move finished session notes to `docs/HISTORY.md`.
 
 Quick rules:
 - Dev server uses port **1420** (not 5173; another project uses that). Never kill other projects' processes.
