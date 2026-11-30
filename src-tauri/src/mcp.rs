@@ -127,8 +127,8 @@ fn library_items(ctx: &Ctx) -> Vec<library::Item> {
 }
 
 /// Items advertised proactively via MCP `prompts/list` and `resources/list`.
-/// Small libraries expose all entries; large imported vaults (>20) advertise only pinned & synthesized items
-/// so IDEs are never flooded with 500+ prompts while every skill stays searchable via `list_library` and `get_skill`.
+/// With a memory vault connected, only primary (pinned) and memory-synthesized skills are exposed upfront;
+/// imported/other vault skills stay on demand via `list_library` + `get_skill`/`get_agent`.
 fn advertised_library_items(ctx: &Ctx) -> Vec<library::Item> {
     let mut items = library_items(ctx);
     items.sort_by(|a, b| {
@@ -138,10 +138,10 @@ fn advertised_library_items(ctx: &Ctx) -> Vec<library::Item> {
             .then(a.kind.cmp(&b.kind))
             .then(a.name.cmp(&b.name))
     });
-    if items.len() > MAX_ADVERTISED_LIBRARY {
+    if ctx.vault.is_some() {
         items.retain(|i| i.pinned || i.synthesized);
-        items.truncate(MAX_ADVERTISED_LIBRARY);
     }
+    items.truncate(MAX_ADVERTISED_LIBRARY);
     items
 }
 
@@ -215,9 +215,11 @@ pub fn preview_briefing(
             .then(a.name.cmp(&b.name))
     });
     if !items.is_empty() {
-        let mut block = String::from("\n## Available skills & agents\nCall `get_skill(\"<name>\")` or `get_agent(\"<name>\")` to load full instructions when relevant.\n");
+        let mut block = String::from("\n## Available skills & agents\nPinned (★), synthesized (✦), and domain-matched skills ready via `get_skill` / `get_agent`:\n");
         let mut count = 0usize;
-        for item in &items {
+        for item in items.iter().filter(|i| {
+            i.pinned || i.synthesized || (!domain_tokens.is_empty() && skill_matches_domain(i, &domain_tokens))
+        }) {
             if count >= 12 {
                 break;
             }
@@ -236,16 +238,23 @@ pub fn preview_briefing(
             block.push_str(&line);
             count += 1;
         }
-        if count > 0 {
-            if items.len() > count {
-                let note = format!(
-                    "({} total in library; use list_library with query or category to browse all)\n",
-                    items.len()
-                );
-                if out.len() + block.len() + note.len() <= 6500 {
-                    block.push_str(&note);
+        let on_demand = items.len().saturating_sub(count);
+        if on_demand > 0 {
+            let note = format!(
+                "- On-demand library: {on_demand} additional skill(s)/agent(s) available. When asked for specialized skills (e.g. data analysis, Excel, security), call `list_library(query=\"...\", category=\"...\")` and load with `get_skill(\"<name>\")`.\n"
+            );
+            if count == 0 {
+                block = format!("\n## On-demand skills library\n{note}");
+                if out.len() + block.len() <= 6500 {
+                    out.push_str(&block);
                 }
+            } else if out.len() + block.len() + note.len() <= 6500 {
+                block.push_str(&note);
+                out.push_str(&block);
+            } else {
+                out.push_str(&block);
             }
+        } else if count > 0 {
             out.push_str(&block);
         }
     }
@@ -365,9 +374,9 @@ fn instructions(ctx: &Ctx) -> String {
     let mut s = String::new();
     if ctx.vault.is_some() {
         s.push_str("paperRock keeps the user's central memory and skills bank: decisions, preferences, corrections, lessons, project context, and reusable skills/agents. \
-            At the start of a session call memory_briefing (pass the project name) and follow it. Before architectural or UI choices, call memory_recall. \
-            Check list_library and call get_skill or get_agent when a task matches a reusable skill or agent. \
-            When the user corrects you, states a preference, makes a decision, or you learn something durable, call memory_remember (explicit=true only if they asked you to remember it). Never store secrets. ");
+            Automatically at session start call memory_briefing (pass the project name) and follow it; before architectural or UI choices, call memory_recall. \
+            When the user corrects you, states a preference, makes a decision, or you learn something durable, call memory_remember (explicit=true only if they asked you to remember it), or use save-lessons when asked to capture lessons. Never store secrets. \
+            Primary (pinned ★) and memory-synthesized (✦) skills in the briefing/prompts list are ready by default via get_skill/get_agent; all other library skills stay on demand — search them with list_library(query, category) when a task or user request asks for specialized skills (for example data analysis or Excel). ");
     }
     if ctx.has_workspace {
         s.push_str("paperRock also exposes the user's markdown notes workspace via search_notes and read_note");
@@ -1124,9 +1133,16 @@ mod tests {
         assert_eq!(tool_text_of(&c, "list_library", json!({})), "skill pwa-offline - Offline-first caching strategy");
         assert!(tool_text_of(&c, "get_skill", json!({"name":"pwa-offline"})).contains("stale-while-revalidate"));
         let briefing_text = tool_text_of(&c, "memory_briefing", json!({}));
-        assert!(briefing_text.contains("## Available skills & agents") && briefing_text.contains("[skill] pwa-offline"));
+        assert!(
+            briefing_text.contains("## On-demand skills library") && !briefing_text.contains("[skill] pwa-offline"),
+            "regular unpinned skills stay on demand by default"
+        );
+        assert!(
+            tool_text_of(&c, "memory_briefing", json!({"domain": "pwa"})).contains("[skill] pwa-offline"),
+            "domain-focused briefing surfaces matching on-demand skill"
+        );
 
-        // Pinned skill appears before unpinned skills in briefing, and category filter narrows list_library
+        // Pinned skill appears before synthesized skill in briefing, and category filter narrows list_library
         library::save_vault_item_with_source(
             &vault,
             "skills",
@@ -1164,8 +1180,8 @@ mod tests {
         let brief_with_pin = tool_text_of(&c, "memory_briefing", json!({}));
         let pos_pin = brief_with_pin.find("★ zzz-pinned").expect("pinned skill shown with star");
         let pos_synth = brief_with_pin.find("✦ zzz-synth-craft").expect("synthesized skill shown with sparkle");
-        let pos_other = brief_with_pin.find("pwa-offline").expect("unpinned skill shown");
-        assert!(pos_pin < pos_synth && pos_synth < pos_other, "priority order: pinned -> synthesized -> regular");
+        assert!(pos_pin < pos_synth, "priority order: pinned -> synthesized");
+        assert!(!brief_with_pin.contains("[skill] pwa-offline") && brief_with_pin.contains("On-demand library: 1 additional"));
         assert_eq!(
             tool_text_of(&c, "list_library", json!({"category": "security"})),
             "skill zzz-pinned - Always first security check"
@@ -1177,11 +1193,22 @@ mod tests {
 
         let prompts = rpc(&c, json!({"jsonrpc":"2.0","id":2,"method":"prompts/list"}));
         let prompt_names: Vec<&str> = prompts["result"]["prompts"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
-        assert!(prompt_names.contains(&"skill-pwa-offline") && prompt_names.contains(&"memory-briefing") && prompt_names.contains(&"save-lessons"));
+        assert!(
+            prompt_names.contains(&"skill-zzz-pinned")
+                && prompt_names.contains(&"skill-zzz-synth-craft")
+                && prompt_names.contains(&"memory-briefing")
+                && prompt_names.contains(&"save-lessons")
+                && !prompt_names.contains(&"skill-pwa-offline")
+        );
 
         let res = rpc(&c, json!({"jsonrpc":"2.0","id":6,"method":"resources/list"}));
         let uris: Vec<&str> = res["result"]["resources"].as_array().unwrap().iter().map(|r| r["uri"].as_str().unwrap()).collect();
-        assert!(uris.contains(&"paperrock://skills/pwa-offline") && uris.contains(&"paperrock://memory/briefing"));
+        assert!(
+            uris.contains(&"paperrock://skills/zzz-pinned")
+                && uris.contains(&"paperrock://skills/zzz-synth-craft")
+                && uris.contains(&"paperrock://memory/briefing")
+                && !uris.contains(&"paperrock://skills/pwa-offline")
+        );
 
         // clientInfo.name is automatically stamped as origin, and linked skills surface in recall
         call(

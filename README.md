@@ -57,7 +57,8 @@ flowchart LR
 
 ### Vault Skills & Agents Bank
 - **AI Skill Synthesis**: Clusters related decisions, preferences, and lessons via Ollama, Gemini, Claude, or OpenAI into new or updated `SKILL.md` playbooks with bi-directional memory ↔ skill links.
-- **Dedicated `skills/synthesized/` Folder & Growth Monitor**: Tracks synthesized skills separately from external repo imports with `created` dates, content-driven `revision` counters (`v1`, `v2+`), grounded link totals, and MCP priority right behind pinned skills.
+- **Dedicated `skills/synthesized/` Folder & Growth Monitor**: Tracks synthesized skills separately from external repo imports with `created` dates, content-driven `revision` counters (`v1`, `v2+`), grounded link totals, and automatic MCP availability right behind Pinned (`★`) skills.
+- **Built-In + Primary Auto-Exposure, Rest On Demand**: Over MCP, `paperrock-mcp` automatically advertises built-in memory workflows (`memory-briefing`, `save-lessons`) alongside your **Pinned (`★`)** and **Synthesized (`✦`)** skills, while imported/other skills stay on demand via `list_library` + `get_skill` (keeping 500+ imported skills out of context until needed).
 - **Git Repo & Local Folder Importer**: Batch-scan repositories or local directories for `SKILL.md`, `AGENT.md`, and `_schema.yaml` collections, run an automatic safety scan for secrets/prompt-injection/remote pipe risks, track upstream commit SHAs, and check for updates.
 - **Structured Management at Scale**: Automatic classification into 10 domain categories (`UI & Design`, `AI & Agents`, `Backend & APIs`, `Architecture & Review`, `Testing & QA`, `Security & Compliance`, `DevOps & Cloud`, `Data & Research`, `Product & Marketing`, `General`), pinning (`★`), slug rename with automatic memory link rewriting, and bulk operations.
 

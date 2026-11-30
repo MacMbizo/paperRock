@@ -1040,7 +1040,7 @@ export function SkillsView({
       </datalist>
 
       <p className="text-xs mb-3" style={dim}>
-        Reusable skills and agent personas organized by domain. Pinned skills and memory-synthesized playbooks (<span className="font-mono">skills/synthesized/</span>) appear first in AI briefings over MCP.
+        Pinned (<span className="font-semibold">★</span>) and synthesized (<span className="font-semibold">✦</span>, in <span className="font-mono">skills/synthesized/</span>) skills are automatically available to connected AIs; all other skills stay on demand via <span className="font-mono">list_library</span> and <span className="font-mono">get_skill</span>.
       </p>
 
       {err && <div role="alert" className="mb-3 p-2.5 rounded text-sm error-box">{err}</div>}
