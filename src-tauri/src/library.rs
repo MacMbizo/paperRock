@@ -1086,18 +1086,17 @@ pub fn search<'a>(items: &'a [Item], kind: Option<&str>, query: Option<&str>, ca
         let mut score = 0usize;
         let mut hits = 0usize;
         for t in &terms {
-            let field = |ws: &[String]| ws.iter().any(|w| word_matches(t, w));
-            let s = if field(&name_words) {
-                6
-            } else if field(&tag_words) {
-                4
-            } else if field(&cat_words) {
-                3
-            } else if field(&desc_words) {
-                1
-            } else {
-                0
+            // exact word = 2, loose ending ("analytics" for "analysis") = 1, times the field weight; best field wins
+            let field = |ws: &[String], weight: usize| {
+                if ws.iter().any(|w| w == t) {
+                    weight * 2
+                } else if ws.iter().any(|w| word_matches(t, w)) {
+                    weight
+                } else {
+                    0
+                }
             };
+            let s = field(&name_words, 6).max(field(&tag_words, 4)).max(field(&cat_words, 3)).max(field(&desc_words, 1));
             if s > 0 {
                 hits += 1;
                 score += s;

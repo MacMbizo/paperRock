@@ -1115,6 +1115,8 @@ mod tests {
                 .unwrap();
         };
         save("skills", "senior-data-scientist", "Statistical modeling and predictive analytics", "Data & Research");
+        save("skills", "data-scientist", "Handles complex data analysis and modeling", "Data & Research");
+        save("skills", "analytics-tracking", "Set up GA4 and data quality tracking", "Data & Research");
         save("skills", "data-quality-auditor", "Profile datasets for completeness", "Data & Research");
         save("skills", "code-review-excellence", "Effective code review practices", "Architecture & Review");
         save("agents", "cs-data-analyst", "Analyses data for the team", "Data & Research");
@@ -1122,8 +1124,9 @@ mod tests {
 
         // separate words, ranked; noise words like "skills" are ignored
         let out = tool_text_of(&c, "list_library", json!({"query": "data analysis skills"}));
-        let first_lines: Vec<&str> = out.lines().take(2).collect();
-        assert!(first_lines.iter().any(|l| l.contains("senior-data-scientist")), "{out}");
+        let first_lines: Vec<&str> = out.lines().take(3).collect();
+        assert!(first_lines.iter().any(|l| l.contains("skill data-scientist")), "{out}");
+        assert!(!first_lines.iter().any(|l| l.contains("analytics-tracking")), "exact words beat loose ones: {out}");
         assert!(out.contains("cs-data-analyst") && out.contains("data-quality-auditor"), "{out}");
         // "excel" must not pull in "excellence"
         assert!(!tool_text_of(&c, "list_library", json!({"query": "excel"})).contains("code-review-excellence"));
