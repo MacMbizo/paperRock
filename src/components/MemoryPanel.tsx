@@ -52,9 +52,12 @@ function ScopePicker({ value, onChange, projects }: { value: string; onChange: (
 }
 
 /** One memory or proposal: a readable summary row (with quick decisions for proposals) that expands into an editor. */
-function Card({ m, inbox, existing, open, projects, libraryItems, onToggle, onOpenSkill, onDone, onError }: {
+function Card({ m, inbox, existing, open, projects, libraryItems, onToggle, onOpenSkill, onDone, onError, selected, onSelect }: {
   m: ipc.Memory;
   inbox: boolean;
+  /** Inbox only: ticked for a batch approve/reject */
+  selected?: boolean;
+  onSelect?: (checked: boolean) => void;
   existing?: ipc.Memory | null;
   open: boolean;
   projects: string[];
@@ -99,6 +102,15 @@ function Card({ m, inbox, existing, open, projects, libraryItems, onToggle, onOp
   return (
     <div className="ui-card mb-2.5" style={{ borderLeft: m.surface === "always" ? "3px solid var(--accent)" : undefined }}>
       <div className="flex items-start gap-2 px-3 py-2">
+        {onSelect && (
+          <input
+            type="checkbox"
+            className="mt-1.5 shrink-0"
+            checked={!!selected}
+            onChange={(e) => onSelect(e.target.checked)}
+            aria-label={`Select ${title}`}
+          />
+        )}
         <button type="button" className="flex-1 min-w-0 text-left" aria-expanded={open} aria-controls={panelId} onClick={onToggle}>
           <span className="flex items-center gap-2 flex-wrap">
             <span className="font-medium">{title}</span>
@@ -331,6 +343,8 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
   const [creatingDecision, setCreatingDecision] = useState(false);
   const [err, setErr] = useState("");
   const [toast, setToast] = useState<Toast | null>(null);
+  const [inboxSel, setInboxSel] = useState<Record<string, boolean>>({});
+  const [inboxBusy, setInboxBusy] = useState(false);
   const toastTimer = useRef<number | undefined>(undefined);
 
   const load = useCallback(async () => {
@@ -415,10 +429,52 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
       {label}{n ? ` (${n})` : ""}
     </button>
   );
+  const inboxSlugs = listing ? listing.inbox.map((i) => i.proposal.slug) : [];
+  const selectedSlugs = inboxSlugs.filter((s) => inboxSel[s]);
+  const runInboxBulk = async (action: "approve" | "reject") => {
+    if (!listing || selectedSlugs.length === 0) return;
+    const picked = listing.inbox.filter((i) => inboxSel[i.proposal.slug]);
+    const replacing = picked.filter((i) => i.existing).length;
+    if (action === "approve" && replacing > 0) {
+      const ok = await askConfirm({
+        title: `Approve ${picked.length} proposals?`,
+        message: `${replacing} of them replace a memory you already saved. The saved versions are kept, so Undo brings them back.`,
+        confirmLabel: "Approve all",
+      });
+      if (!ok) return;
+    }
+    setInboxBusy(true);
+    setErr("");
+    try {
+      const res = await ipc.memoryBulk(action, selectedSlugs);
+      setInboxSel({});
+      if (res.failed.length > 0) {
+        setErr(`${res.failed.length} could not be ${action}d: ${res.failed.map((f) => `${f.slug} (${f.reason})`).join("; ")}`);
+      }
+      const n = res.done.length;
+      if (n > 0) {
+        const undoAction = action === "approve" ? "unapprove" : "unreject";
+        showToast({
+          text: action === "approve" ? `Approved ${n} ${n === 1 ? "memory" : "memories"}. Agents can use them now.` : `Rejected ${n} ${n === 1 ? "proposal" : "proposals"}.`,
+          undo: async () => {
+            await ipc.memoryBulk(undoAction, res.done);
+          },
+        });
+      }
+    } catch (e) {
+      setErr(friendlyError(e));
+    } finally {
+      setInboxBusy(false);
+      void load();
+    }
+  };
+
   const card = (m: ipc.Memory, inbox: boolean, existing?: ipc.Memory | null) => {
     const key = `${inbox ? "i" : "s"}:${m.slug}`;
     return (
       <Card
+        selected={inbox ? !!inboxSel[m.slug] : undefined}
+        onSelect={inbox ? (checked) => setInboxSel((s) => ({ ...s, [m.slug]: checked })) : undefined}
         key={key + m.last_confirmed + m.body.length + m.linked.join(",")}
         m={m}
         inbox={inbox}
@@ -523,6 +579,41 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
             <>
               <p className="text-xs mb-3" style={dim}>Things agents want to remember. Nothing here is used until you approve it. Open one to edit it first.</p>
               {listing.inbox.length === 0 && <p className="text-sm" style={dim}>Nothing waiting.</p>}
+              {listing.inbox.length > 1 && (
+                <div className="ui-card p-2 mb-2.5 flex flex-wrap items-center gap-2 text-xs" style={{ background: "var(--bg-side)" }} role="group" aria-label="Decide on several proposals">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={selectedSlugs.length === inboxSlugs.length}
+                      ref={(el) => {
+                        if (el) el.indeterminate = selectedSlugs.length > 0 && selectedSlugs.length < inboxSlugs.length;
+                      }}
+                      onChange={(e) => setInboxSel(e.target.checked ? Object.fromEntries(inboxSlugs.map((s) => [s, true])) : {})}
+                    />
+                    {selectedSlugs.length > 0 ? `${selectedSlugs.length} selected` : `Select all (${inboxSlugs.length})`}
+                  </label>
+                  <span className="ml-auto flex gap-1.5">
+                    <button
+                      type="button"
+                      className={primary}
+                      style={{ background: "var(--accent)" }}
+                      disabled={inboxBusy || selectedSlugs.length === 0}
+                      onClick={() => void runInboxBulk("approve")}
+                    >
+                      Approve selected
+                    </button>
+                    <button
+                      type="button"
+                      className="px-2 py-1 text-sm rounded border"
+                      style={{ ...border, color: "var(--danger)" }}
+                      disabled={inboxBusy || selectedSlugs.length === 0}
+                      onClick={() => void runInboxBulk("reject")}
+                    >
+                      Reject selected
+                    </button>
+                  </span>
+                </div>
+              )}
               {listing.inbox.map((i) => card(i.proposal, true, i.existing))}
             </>
           )}

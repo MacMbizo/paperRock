@@ -1205,7 +1205,15 @@ fn read_inbox(vault: &Path, slug: &str) -> Result<Memory, String> {
 }
 
 /// Make a memory live: write it to its type folder (moving it if the type changed) and rebuild the index.
-fn publish(vault: &Path, mut m: Memory, message: &str) -> Result<(), String> {
+fn publish(vault: &Path, m: Memory, message: &str) -> Result<(), String> {
+    write_live(vault, m)?;
+    rebuild_index(vault);
+    snapshot(vault, message);
+    Ok(())
+}
+
+/// The file part of [`publish`], without the index rebuild and git snapshot (batch callers do those once).
+fn write_live(vault: &Path, mut m: Memory) -> Result<(), String> {
     if !TYPES.contains(&m.mtype.as_str()) {
         return Err("unknown memory type".into());
     }
@@ -1213,14 +1221,21 @@ fn publish(vault: &Path, mut m: Memory, message: &str) -> Result<(), String> {
     for old in scan(vault).into_iter().filter(|o| o.slug == m.slug && o.mtype != m.mtype) {
         let _ = fs::remove_file(path_of(vault, &old));
     }
-    write_atomic(&path_of(vault, &m), &render(&m))?;
-    rebuild_index(vault);
-    snapshot(vault, message);
-    Ok(())
+    write_atomic(&path_of(vault, &m), &render(&m))
 }
 
 /// Approve a proposal: it replaces the saved memory of the same name, if any.
 pub fn approve(vault: &Path, slug: &str) -> Result<(), String> {
+    let m = approve_prepare(vault, slug)?;
+    publish(vault, m, &format!("memory: approve {slug}"))
+}
+
+fn approve_quiet(vault: &Path, slug: &str) -> Result<(), String> {
+    write_live(vault, approve_prepare(vault, slug)?)
+}
+
+/// Everything an approval does before the memory is written live; returns the memory to publish.
+fn approve_prepare(vault: &Path, slug: &str) -> Result<Memory, String> {
     let mut m = read_inbox(vault, slug)?;
     m.last_confirmed = today();
     // keep the version being replaced so an approval can be undone; an older copy must never be restored
@@ -1240,7 +1255,47 @@ pub fn approve(vault: &Path, slug: &str) -> Result<(), String> {
         write_atomic(&replaced, &render(&e))?;
     }
     let _ = fs::remove_file(inbox_path(vault, slug)?);
-    publish(vault, m, &format!("memory: approve {slug}"))
+    Ok(m)
+}
+
+/// Outcome of a batch inbox decision.
+#[derive(serde::Serialize, Debug, Default, PartialEq)]
+pub struct BulkResult {
+    pub done: Vec<String>,
+    pub failed: Vec<BulkFailure>,
+}
+
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct BulkFailure {
+    pub slug: String,
+    pub reason: String,
+}
+
+/// Apply one inbox decision to many memories, each by the same rules as the single action,
+/// then rebuild the index and make ONE git snapshot. `action`: approve | reject | unapprove | unreject.
+/// The person decides; this is not exposed to agents over MCP.
+pub fn bulk(vault: &Path, action: &str, slugs: &[String]) -> Result<BulkResult, String> {
+    let f: fn(&Path, &str) -> Result<(), String> = match action {
+        "approve" => approve_quiet,
+        "reject" => reject_quiet,
+        "unapprove" => unapprove_quiet,
+        "unreject" => unreject_quiet,
+        _ => return Err("action must be approve, reject, unapprove or unreject".into()),
+    };
+    let mut res = BulkResult::default();
+    let mut seen = std::collections::HashSet::new();
+    for slug in slugs.iter().filter(|s| seen.insert(s.as_str())) {
+        match f(vault, slug) {
+            Ok(()) => res.done.push(slug.clone()),
+            Err(reason) => res.failed.push(BulkFailure { slug: slug.clone(), reason }),
+        }
+    }
+    if !res.done.is_empty() {
+        rebuild_index(vault);
+        let verb = action.replace("un", "undo ");
+        snapshot(vault, &format!("memory: {verb} {} proposals", res.done.len()));
+    }
+    Ok(res)
 }
 
 fn replaced_path(vault: &Path, slug: &str) -> Result<PathBuf, String> {
@@ -1250,6 +1305,13 @@ fn replaced_path(vault: &Path, slug: &str) -> Result<PathBuf, String> {
 
 /// Undo an approval: the memory goes back to the inbox and the version it replaced (if any) is saved again.
 pub fn unapprove(vault: &Path, slug: &str) -> Result<(), String> {
+    unapprove_quiet(vault, slug)?;
+    rebuild_index(vault);
+    snapshot(vault, &format!("memory: undo approve {slug}"));
+    Ok(())
+}
+
+fn unapprove_quiet(vault: &Path, slug: &str) -> Result<(), String> {
     let inbox = inbox_path(vault, slug)?;
     if inbox.is_file() {
         return Err(format!("\"{slug}\" is already waiting in the inbox"));
@@ -1267,14 +1329,17 @@ pub fn unapprove(vault: &Path, slug: &str) -> Result<(), String> {
         fs::remove_file(path_of(vault, &m)).map_err(|e| e.to_string())?;
     }
     fs::create_dir_all(vault.join("_inbox")).map_err(|e| e.to_string())?;
-    write_atomic(&inbox, &render(&proposal))?;
-    rebuild_index(vault);
-    snapshot(vault, &format!("memory: undo approve {slug}"));
-    Ok(())
+    write_atomic(&inbox, &render(&proposal))
 }
 
 /// Undo a rejection: the newest rejected copy goes back to the inbox.
 pub fn unreject(vault: &Path, slug: &str) -> Result<(), String> {
+    unreject_quiet(vault, slug)?;
+    snapshot(vault, &format!("memory: undo reject {slug}"));
+    Ok(())
+}
+
+fn unreject_quiet(vault: &Path, slug: &str) -> Result<(), String> {
     let inbox = inbox_path(vault, slug)?;
     if inbox.is_file() {
         return Err(format!("\"{slug}\" is already waiting in the inbox"));
@@ -1293,22 +1358,24 @@ pub fn unreject(vault: &Path, slug: &str) -> Result<(), String> {
         .max_by_key(|p| mtime_secs(p))
         .ok_or_else(|| format!("no rejected proposal \"{slug}\""))?;
     fs::create_dir_all(vault.join("_inbox")).map_err(|e| e.to_string())?;
-    fs::rename(&newest, &inbox).map_err(|e| e.to_string())?;
-    snapshot(vault, &format!("memory: undo reject {slug}"));
-    Ok(())
+    fs::rename(&newest, &inbox).map_err(|e| e.to_string())
 }
 
 /// Reject a proposal (kept in `_trash/` so it can be recovered).
 pub fn reject(vault: &Path, slug: &str) -> Result<(), String> {
+    reject_quiet(vault, slug)?;
+    snapshot(vault, &format!("memory: reject {slug}"));
+    Ok(())
+}
+
+fn reject_quiet(vault: &Path, slug: &str) -> Result<(), String> {
     let from = inbox_path(vault, slug)?;
     if !from.is_file() {
         return Err(format!("no proposal \"{slug}\" in the inbox"));
     }
     let dest = vault.join("_trash").join(format!("proposal-{slug}-{}.md", today()));
     fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
-    fs::rename(&from, &dest).map_err(|e| e.to_string())?;
-    snapshot(vault, &format!("memory: reject {slug}"));
-    Ok(())
+    fs::rename(&from, &dest).map_err(|e| e.to_string())
 }
 
 #[derive(serde::Deserialize, Debug)]
@@ -2095,6 +2162,42 @@ mod tests {
         assert!(approve(&v, "../x").is_err());
         assert!(reject(&v, "nothing").is_err());
         let _ = fs::remove_dir_all(v.parent().unwrap());
+    }
+
+    #[test]
+    fn bulk_decisions_follow_single_rules_and_undo_in_one_go() {
+        let v = vault("bulk", "review");
+        let mut strict = req("Prefers tabs", "preference");
+        strict.explicit = true;
+        strict.share = Some("local-only".into());
+        remember(&v, strict).unwrap();
+        let mut loose = req("Prefers tabs", "preference");
+        loose.share = Some("any".into());
+        loose.body = "Spaces now.".into();
+        remember(&v, loose).unwrap();
+        for n in ["Uses vim", "Likes tea", "Hates noise"] {
+            remember(&v, req(n, "preference")).unwrap();
+        }
+        let s = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+
+        assert!(bulk(&v, "delete", &s(&["uses-vim"])).is_err());
+        let r = bulk(&v, "approve", &s(&["prefers-tabs", "uses-vim", "uses-vim", "missing", "../x"])).unwrap();
+        assert_eq!(r.done, ["prefers-tabs", "uses-vim"]);
+        assert_eq!(r.failed.iter().map(|f| f.slug.as_str()).collect::<Vec<_>>(), ["missing", "../x"]);
+        // same rule as a single approval: a proposal cannot loosen a stricter share
+        let tabs = scan(&v).into_iter().find(|m| m.slug == "prefers-tabs").unwrap();
+        assert_eq!((tabs.body.as_str(), tabs.share.as_str()), ("Spaces now.", "local-only"));
+        assert!(fs::read_to_string(v.join("INDEX.md")).unwrap().contains("uses-vim"));
+
+        let r = bulk(&v, "reject", &s(&["likes-tea", "hates-noise"])).unwrap();
+        assert_eq!(r.done.len(), 2);
+        assert!(scan_inbox(&v).is_empty());
+
+        // undo both batches
+        assert_eq!(bulk(&v, "unapprove", &s(&["prefers-tabs", "uses-vim"])).unwrap().done.len(), 2);
+        assert_eq!(bulk(&v, "unreject", &s(&["likes-tea", "hates-noise"])).unwrap().done.len(), 2);
+        assert_eq!(scan_inbox(&v).len(), 4);
+        assert_eq!(scan(&v).into_iter().find(|m| m.slug == "prefers-tabs").unwrap().body, "Details for Prefers tabs.");
     }
 
     #[test]

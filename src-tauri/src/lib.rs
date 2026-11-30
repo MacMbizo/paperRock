@@ -943,6 +943,14 @@ fn memory_unreject(app: tauri::AppHandle, slug: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn memory_bulk(app: tauri::AppHandle, action: String, slugs: Vec<String>) -> Result<memory::BulkResult, String> {
+    let vault = vault_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || memory::bulk(&vault, &action, &slugs))
+        .await
+        .map_err(|e| format!("{e}"))?
+}
+
+#[tauri::command]
 fn memory_edit(app: tauri::AppHandle, edit: memory::Edit) -> Result<(), String> {
     memory::edit(&vault_of(&app)?, edit)
 }
@@ -1938,6 +1946,7 @@ pub fn run() {
             memory_reject,
             memory_unapprove,
             memory_unreject,
+            memory_bulk,
             memory_edit,
             memory_confirm,
             memory_forget,

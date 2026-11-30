@@ -208,6 +208,13 @@ export const memoryApprove = (slug: string) => invoke<void>("memory_approve", { 
 export const memoryReject = (slug: string) => invoke<void>("memory_reject", { slug });
 export const memoryUnapprove = (slug: string) => invoke<void>("memory_unapprove", { slug });
 export const memoryUnreject = (slug: string) => invoke<void>("memory_unreject", { slug });
+export interface BulkResult {
+  done: string[];
+  failed: { slug: string; reason: string }[];
+}
+/** Approve/reject (or undo either) many inbox items with one git commit. */
+export const memoryBulk = (action: "approve" | "reject" | "unapprove" | "unreject", slugs: string[]) =>
+  invoke<BulkResult>("memory_bulk", { action, slugs });
 export const memoryEdit = (edit: MemoryEdit) => invoke<void>("memory_edit", { edit });
 export const memoryConfirm = (slug: string) => invoke<void>("memory_confirm", { slug });
 export const memoryForget = (slug: string) => invoke<void>("memory_forget", { slug });
