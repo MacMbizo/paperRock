@@ -78,7 +78,7 @@ fn memory_tool_defs() -> Vec<Value> {
 
 fn hub_tool_defs() -> Vec<Value> {
     vec![
-        json!({"name": "hub_plan", "description": "Smart task router for the Engineering Hub: given a goal (e.g. \"build a SaaS landing page\", \"make an explainer video\", \"interactive 3D hero\"), returns the best matching multi-step Workflow Recipe + relevant Hub resources, exact `hub_get` calls, and your personal taste rules.",
+        json!({"name": "hub_plan", "description": "Unified smart router across both Engineering Hub toolkits and Vault Skills/Agents/Commands: given a goal, returns matching multi-step Workflow Recipes + top Hub resources & Vault playbooks with exact fetch calls and your personal taste notes.",
             "inputSchema": {"type": "object", "properties": {
                 "task": {"type": "string", "description": "What you are building or trying to achieve"}
             }, "required": ["task"]}}),
@@ -430,8 +430,20 @@ fn personal_taste_overlay_for(vault: &Path, ctx: &Ctx, slugs: &[String], label: 
     if slugs.is_empty() {
         return String::new();
     }
-    let link_keys: Vec<String> = slugs.iter().map(|s| format!("hub:{}", s).to_lowercase()).collect();
-    let slug_lowers: Vec<String> = slugs.iter().map(|s| s.to_lowercase()).collect();
+    let link_keys: Vec<String> = slugs
+        .iter()
+        .map(|s| match crate::hub::parse_step_target(s) {
+            crate::hub::StepTarget::Hub { slug } => format!("hub:{slug}").to_lowercase(),
+            crate::hub::StepTarget::Library { kind, name } => format!("{}:{name}", library::singular(kind)).to_lowercase(),
+        })
+        .collect();
+    let slug_lowers: Vec<String> = slugs
+        .iter()
+        .map(|s| match crate::hub::parse_step_target(s) {
+            crate::hub::StepTarget::Hub { slug } => slug.to_lowercase(),
+            crate::hub::StepTarget::Library { name, .. } => name.to_lowercase(),
+        })
+        .collect();
     let t = memory::today();
     let notes: Vec<memory::Memory> = memory::scan(vault)
         .into_iter()
@@ -460,6 +472,19 @@ fn personal_taste_overlay(vault: &Path, ctx: &Ctx, res: &crate::hub::HubResource
     personal_taste_overlay_for(vault, ctx, std::slice::from_ref(&res.slug), &res.name)
 }
 
+fn step_fetch_call(step: &crate::hub::RecipeStep) -> String {
+    match crate::hub::parse_step_target(&step.resource) {
+        crate::hub::StepTarget::Hub { slug } => {
+            if step.item.is_empty() {
+                format!("`hub_get(\"{slug}\")`")
+            } else {
+                format!("`hub_get(\"{slug}\", \"{}\")`", step.item)
+            }
+        }
+        crate::hub::StepTarget::Library { kind, name } => format!("`{}(\"{name}\")`", getter(kind)),
+    }
+}
+
 fn format_recipe_card(r: &crate::hub::HubRecipe) -> String {
     let mut out = format!("# Workflow Recipe: {} (`{}` · {})\n{}\n", r.name, r.slug, r.stack, r.description);
     if !r.triggers.is_empty() {
@@ -468,11 +493,7 @@ fn format_recipe_card(r: &crate::hub::HubRecipe) -> String {
     out.push_str("\n## Pipeline steps\n");
     for (idx, step) in r.steps.iter().enumerate() {
         let role_tag = if step.role.is_empty() { String::new() } else { format!("[{}] ", step.role) };
-        let fetch = if step.item.is_empty() {
-            format!("`hub_get(\"{}\")`", step.resource)
-        } else {
-            format!("`hub_get(\"{}\", \"{}\")`", step.resource, step.item)
-        };
+        let fetch = step_fetch_call(step);
         out.push_str(&format!(
             "{}. {}`{}` — {} -> {fetch}\n",
             idx + 1,
@@ -485,14 +506,31 @@ fn format_recipe_card(r: &crate::hub::HubRecipe) -> String {
 }
 
 fn hub_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<String, String> {
+    let ws = if ctx.has_workspace { Some(ctx.root.as_path()) } else { None };
     match name {
         "hub_plan" => {
             let task = arg(args, "task")?;
             let plan = crate::hub::plan_for_task(vault, task);
-            if plan.recipes.is_empty() && plan.resources.is_empty() {
+            let mut in_recipe_lib = std::collections::HashSet::new();
+            for (r, _) in &plan.recipes {
+                for step in &r.steps {
+                    if let crate::hub::StepTarget::Library { kind, name } = crate::hub::parse_step_target(&step.resource) {
+                        in_recipe_lib.insert(format!("{}:{name}", library::singular(kind)).to_lowercase());
+                    }
+                }
+            }
+            let lib_recs: Vec<library::SkillRecommendation> = library::recommend_skills(vault, ws, &[], task, 4)
+                .into_iter()
+                .filter(|rec| {
+                    let key = format!("{}:{}", library::singular(&rec.item.kind), rec.item.name).to_lowercase();
+                    !in_recipe_lib.contains(&key)
+                })
+                .collect();
+
+            if plan.recipes.is_empty() && plan.resources.is_empty() && lib_recs.is_empty() {
                 let st = crate::hub::stacks(vault);
                 let rec = crate::hub::scan_recipes(vault);
-                let mut msg = format!("No exact Hub recipe or resource matched \"{task}\".\n");
+                let mut msg = format!("No exact Hub recipe, resource, or Vault skill matched \"{task}\".\n");
                 if !rec.is_empty() {
                     msg.push_str(&format!(
                         "Available recipes: {}\n",
@@ -521,6 +559,12 @@ fn hub_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<String,
                     target_slugs.push(h.resource_slug.clone());
                 }
             }
+            for rec in &lib_recs {
+                let key = format!("{}:{}", library::singular(&rec.item.kind), rec.item.name);
+                if !target_slugs.contains(&key) {
+                    target_slugs.push(key);
+                }
+            }
 
             let mut out = personal_taste_overlay_for(vault, ctx, &target_slugs, "this workflow");
             if !plan.recipes.is_empty() {
@@ -529,11 +573,7 @@ fn hub_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<String,
                     out.push_str(&format!("\n### {} (`{}` · {})\n{}\n", r.name, r.slug, r.stack, r.description));
                     for (idx, step) in r.steps.iter().enumerate() {
                         let role_tag = if step.role.is_empty() { String::new() } else { format!("[{}] ", step.role) };
-                        let fetch = if step.item.is_empty() {
-                            format!("`hub_get(\"{}\")`", step.resource)
-                        } else {
-                            format!("`hub_get(\"{}\", \"{}\")`", step.resource, step.item)
-                        };
+                        let fetch = step_fetch_call(step);
                         out.push_str(&format!(
                             "{}. {}`{}` — {} -> {fetch}\n",
                             idx + 1,
@@ -557,6 +597,19 @@ fn hub_call(vault: &Path, ctx: &Ctx, name: &str, args: &Value) -> Result<String,
                             h.kind, h.resource_slug, h.stack, memory::clip(&h.description, 120), h.resource_slug
                         )),
                     }
+                }
+            }
+            if !lib_recs.is_empty() {
+                out.push_str("\n## Matching Vault Skills, Agents & Commands\n");
+                for rec in lib_recs {
+                    let fn_name = getter(&rec.item.kind);
+                    out.push_str(&format!(
+                        "- [{}] `{}` — {} -> `{fn_name}(\"{}\")`\n",
+                        library::singular(&rec.item.kind),
+                        rec.item.name,
+                        memory::clip(&rec.item.description, 120),
+                        rec.item.name
+                    ));
                 }
             }
             Ok(out)
@@ -1998,6 +2051,75 @@ mod tests {
         assert!(recipe_card.contains("Keep GLB assets under 2 MB"));
 
         assert!(parse_args(&["--vault".into(), "v".into(), "--hub-organize".into()]).unwrap().hub_organize);
+
+        // Stage 4: Cross-system recipes (Hub + Vault skills/commands) & unified hub_plan
+        library::save_vault_item_full(
+            &vault,
+            "commands",
+            "a11y-audit",
+            "Audit accessibility contrast and ARIA semantics",
+            "Inspect page DOM for WCAG AA issues.",
+            &[],
+            "",
+            &["design".into(), "3d".into()],
+            "user",
+            "",
+            "",
+            "UI & Design",
+            false,
+            None,
+        )
+        .unwrap();
+        library::save_vault_item_full(
+            &vault,
+            "skills",
+            "webgl-perf",
+            "Keep Three.js interactive heroes at 60fps on mobile",
+            "Cap pixel ratio at 2 and reuse geometries.",
+            &[],
+            "",
+            &["3d".into(), "threejs".into()],
+            "user",
+            "",
+            "",
+            "UI & Design",
+            false,
+            None,
+        )
+        .unwrap();
+        crate::hub::save_recipe(
+            &vault,
+            crate::hub::HubRecipe {
+                slug: "full-3d-ship".into(),
+                name: "Full 3D Ship Pipeline".into(),
+                description: "Build a 3D Blender scene and run accessibility command verification.".into(),
+                stack: "3D & Blender".into(),
+                triggers: vec!["ship 3d".into()],
+                steps: vec![
+                    crate::hub::RecipeStep {
+                        resource: "blender-to-web".into(),
+                        role: "3D".into(),
+                        instruction: "Export interactive GLB hero.".into(),
+                        item: String::new(),
+                    },
+                    crate::hub::RecipeStep {
+                        resource: "command:a11y-audit".into(),
+                        role: "QA".into(),
+                        instruction: "Verify accessible fallbacks and focus.".into(),
+                        item: String::new(),
+                    },
+                ],
+                pinned: false,
+            },
+        )
+        .unwrap();
+
+        let cross_plan = tool_text_of(&c, "hub_plan", json!({"task": "ship 3d hero with threejs"}));
+        assert!(cross_plan.contains("`hub_get(\"blender-to-web\")`"));
+        assert!(cross_plan.contains("`get_command(\"a11y-audit\")`"));
+        assert!(cross_plan.contains("`get_skill(\"webgl-perf\")`"));
+        assert!(cross_plan.contains("Keep GLB assets under 2 MB"));
+        assert!(!cross_plan.contains("Internal local blender key"));
 
         let _ = fs::remove_dir_all(&c.root);
     }

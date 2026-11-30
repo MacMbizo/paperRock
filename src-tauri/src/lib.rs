@@ -1506,6 +1506,33 @@ fn hub_bootstrap_recipes(app: tauri::AppHandle) -> Result<Vec<hub::HubRecipe>, S
 }
 
 #[tauri::command]
+fn hub_promote_subitem(
+    app: tauri::AppHandle,
+    slug: String,
+    item: String,
+    custom_name: Option<String>,
+) -> Result<library::Item, String> {
+    hub::promote_subitem_to_skill(&vault_of(&app)?, &slug, &item, custom_name.as_deref())
+}
+
+#[tauri::command]
+async fn hub_ai_organize(app: tauri::AppHandle) -> Result<hub::AiOrganizeProposal, String> {
+    let vault = vault_of(&app)?;
+    let settings = load_settings(&app);
+    let key = if settings.provider == "ollama" { None } else { api_key(&settings) };
+    hub::ai_organize(&vault, &settings, key).await
+}
+
+#[tauri::command]
+fn hub_apply_ai_organize(
+    app: tauri::AppHandle,
+    stack_changes: Vec<hub::StackProposal>,
+    recipes: Vec<hub::HubRecipe>,
+) -> Result<(usize, usize), String> {
+    hub::apply_ai_organization(&vault_of(&app)?, stack_changes, recipes)
+}
+
+#[tauri::command]
 fn memory_health(app: tauri::AppHandle) -> Result<memory::Health, String> {
     Ok(memory::health(&vault_of(&app)?))
 }
@@ -2016,6 +2043,9 @@ pub fn run() {
             hub_recipe_save,
             hub_recipe_delete,
             hub_bootstrap_recipes,
+            hub_promote_subitem,
+            hub_ai_organize,
+            hub_apply_ai_organize,
             memory_health,
             memory_create,
             claude_mcp_status,

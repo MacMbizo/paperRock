@@ -62,6 +62,10 @@ flowchart LR
 - **Git Repo & Local Folder Importer**: Batch-scan repositories or local directories for `SKILL.md`, `AGENT.md`, and `_schema.yaml` collections, run an automatic safety scan for secrets/prompt-injection/remote pipe risks, track upstream commit SHAs, and check for updates.
 - **Structured Management at Scale**: Automatic classification into 10 domain categories (`UI & Design`, `AI & Agents`, `Backend & APIs`, `Architecture & Review`, `Testing & QA`, `Security & Compliance`, `DevOps & Cloud`, `Data & Research`, `Product & Marketing`, `General`), pinning (`★`), slug rename with automatic memory link rewriting, and bulk operations.
 
+### Engineering Hub & Cross-System Workflow Recipes
+- **Three-Layer Architecture**: **Skills tab** (`skills/`, `agents/`, `commands/`) holds atomic, editable playbooks you own, pin (`★`), or synthesize (`✦`). **Hub tab** (`hub/` + `_cache/repos/`) indexes external Git repos & multi-file toolkits (`Skill repo`, `Reference specs`, `Component / Motion lib`, `CLI / Tool` across TypeScript/React, OpenAPI, Rust, Python, Go, Docker/Terraform) with `stack_locked` protection and 1-click **Promote to Skills**. **Workflow Recipes** (`hub/_recipes.yaml`) chain both Hub toolkits and Vault playbooks into ordered pipelines routed over MCP via **`hub_plan(task)`**.
+- **AI Organize & Recipes**: One click lets your configured model (Ollama, Gemini, Claude, or OpenAI) group unlocked repos into any new domain stack and synthesize cross-system recipes in a preview-and-approve diff.
+
 ### Multi-IDE Continuity & Governance
 - **Universal Multi-IDE MCP Setup Hub**: Inspects and configures 8 clients in one click with one-time `.paperrock-backup` safety backups and atomic writes.
 - **Domain-Aware Briefings & Live Previewer**: Focus `memory_briefing(project, domain)` on specific areas (e.g., `mobile, pwa`, `security`) and inspect the exact markdown + token estimate before any agent sees it.
@@ -104,7 +108,7 @@ Implemented in [`src-tauri/src/mcp.rs`](src-tauri/src/mcp.rs):
 | `memory_forget` | Move an outdated memory to `_trash/` (recoverable). |
 | `list_library` | Filter available vault & workspace skills/agents by `kind`, `query`, or `category` (including `synthesized`). |
 | `get_skill` / `get_agent` | Load full `SKILL.md` / `AGENT.md` instructions, optionally bound to a `task`. |
-| `hub_plan` / `hub_stacks` / `hub_search` / `hub_get` | Route a natural-language task via multi-step Workflow Recipes (`hub_plan`), browse Engineering Hub stacks (`Web UI Craft`, `Reference & Cloning`, `Motion & Video`, `3D & Blender`), search components/specs, and fetch one resource card or sub-item + personal taste notes. |
+| `hub_plan` / `hub_stacks` / `hub_search` / `hub_get` | Unified router across Hub toolkits and Vault skills/agents/commands via multi-step Workflow Recipes (`hub_plan`), stack browsing, sub-item search, and surgical fetch + personal taste notes. |
 | `list_notes` / `read_note` / `search_notes` / `get_links` / `write_note` | Exposed only when launched with a notes workspace path (and `--allow-write` for `write_note`). |
 
 Also exposes MCP **Prompts** (`memory-briefing`, `save-lessons`, `skill-<name>`, `agent-<name>`) and **Resources** (`paperrock://memory/briefing`, `paperrock://skills/<name>`, `paperrock://agents/<name>`).
@@ -156,7 +160,7 @@ npm run tauri dev
 ### Run Verification Suite
 
 ```bash
-# Rust unit tests (152 tests across memory, library, hub, mcp, ide_setup, skills_engine, git)
+# Rust unit tests (153 tests across memory, library, hub, mcp, ide_setup, skills_engine, git)
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 
 # TypeScript, frontend Vitest suite, and Oxlint

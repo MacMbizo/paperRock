@@ -775,12 +775,18 @@ export function MemoryPanel({ onClose }: { onClose: () => void }) {
           {tab === "hub" && (
             <HubView
               savedMemories={listing.saved}
+              libraryItems={libraryItems}
               focusSlug={focusHub}
               onOpenMemory={(slug) => {
                 setFocusHub(null);
                 setMemoryTab("all");
                 setQuery("");
                 setOpenKeyState({ forFocus: null, key: `s:${slug}` });
+              }}
+              onOpenSkill={(name) => {
+                setFocusHub(null);
+                setFocusSkill(name);
+                setMemoryTab("skills");
               }}
               onChanged={() => void load()}
               onToast={showToast}

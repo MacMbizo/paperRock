@@ -1,4 +1,4 @@
-import type { HubKind, HubResource } from "./ipc";
+import type { HubKind, HubRecipeStep, HubResource } from "./ipc";
 
 export const HUB_KINDS: HubKind[] = ["skill", "reference", "library", "tool"];
 
@@ -16,11 +16,29 @@ export const DEFAULT_HUB_STACKS = [
 ] as const;
 
 const KIND_LABELS: Record<HubKind, string> = {
-  skill: "Skill pack",
+  skill: "Skill repo",
   reference: "Reference specs",
   library: "Component / Motion lib",
   tool: "CLI / Tool",
 };
+
+export function parseRecipeTarget(resource: string): { kind: "hub" | "skill" | "agent" | "command"; id: string } {
+  const raw = resource.trim();
+  const low = raw.toLowerCase();
+  if (low.startsWith("skill:")) return { kind: "skill", id: raw.slice(6).trim() };
+  if (low.startsWith("agent:")) return { kind: "agent", id: raw.slice(6).trim() };
+  if (low.startsWith("command:")) return { kind: "command", id: raw.slice(8).trim() };
+  if (low.startsWith("hub:")) return { kind: "hub", id: raw.slice(4).trim() };
+  return { kind: "hub", id: raw };
+}
+
+export function recipeStepMcpCall(step: HubRecipeStep): string {
+  const t = parseRecipeTarget(step.resource);
+  if (t.kind === "skill") return `get_skill("${t.id}")`;
+  if (t.kind === "agent") return `get_agent("${t.id}")`;
+  if (t.kind === "command") return `get_command("${t.id}")`;
+  return step.item.trim() ? `hub_get("${t.id}", "${step.item.trim()}")` : `hub_get("${t.id}")`;
+}
 
 export function hubKindLabel(kind: HubKind): string {
   return KIND_LABELS[kind] ?? kind;

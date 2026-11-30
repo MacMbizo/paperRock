@@ -9,9 +9,11 @@ import {
   hubKindLabel,
   hubStackCounts,
   matchesHubQuery,
+  parseRecipeTarget,
   sortHubResources,
 } from "../lib/hub";
 import { memoryTitle, parseTags } from "../lib/memory";
+import { kindSingular } from "../lib/skills";
 
 const dim = { color: "var(--fg-dim)" } as const;
 const border = { borderColor: "var(--border)" } as const;
@@ -48,6 +50,7 @@ function HubResourceCard({
   const [name, setName] = useState(res.name);
   const [kind, setKind] = useState<ipc.HubKind>(res.kind);
   const [stack, setStack] = useState(res.stack);
+  const [stackLocked, setStackLocked] = useState(res.stack_locked);
   const [role, setRole] = useState(res.role);
   const [description, setDescription] = useState(res.description);
   const [installCmd, setInstallCmd] = useState(res.install_cmd);
@@ -62,6 +65,7 @@ function HubResourceCard({
   const [previewSub, setPreviewSub] = useState<{ sub: ipc.HubSubItem; content: string } | null>(null);
   const [subLoading, setSubLoading] = useState(false);
   const [copiedSub, setCopiedSub] = useState<string | null>(null);
+  const [promotingSub, setPromotingSub] = useState<string | null>(null);
 
   const linkKey = `hub:${res.slug}`.toLowerCase();
   const linkedMems = savedMemories.filter(
@@ -107,11 +111,14 @@ function HubResourceCard({
   const save = async () => {
     setBusy(true);
     try {
+      const nextStack = stack.trim() || "General";
+      const changedStack = nextStack !== res.stack;
       await ipc.hubSave({
         ...res,
         name,
         kind,
-        stack,
+        stack: nextStack,
+        stack_locked: stackLocked || changedStack,
         role: role.trim(),
         description,
         install_cmd: installCmd,
@@ -188,6 +195,19 @@ function HubResourceCard({
     }
   };
 
+  const promoteSub = async (sub: ipc.HubSubItem) => {
+    if (promotingSub) return;
+    setPromotingSub(sub.name);
+    try {
+      const created = await ipc.hubPromoteSubitem(res.slug, sub.name);
+      onDone(`Promoted "${created.name}" to Vault Skills (${created.category}).`);
+    } catch (err) {
+      onError(friendlyError(err));
+    } finally {
+      setPromotingSub(null);
+    }
+  };
+
   return (
     <div
       className="ui-card mb-2"
@@ -213,6 +233,7 @@ function HubResourceCard({
             )}
             <span className="text-[11px] px-1.5 py-0.5 rounded" style={{ background: "var(--bg-hover)", color: "var(--fg-dim)" }}>
               {res.stack || "General"}
+              {res.stack_locked ? " · locked" : ""}
             </span>
             {res.subitems.length > 0 && (
               <span className="text-[11px] px-1.5 py-0.5 rounded border" style={{ ...border, color: "var(--fg-dim)" }}>
@@ -326,13 +347,17 @@ function HubResourceCard({
             </label>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
-            <label className="text-xs" style={dim}>Tags (comma separated)
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+            <label className="text-xs sm:col-span-1" style={dim}>Tags (comma separated)
               <input className={field + " mt-0.5"} style={border} value={tagText} onChange={(e) => setTagText(e.target.value)} />
             </label>
             <label className="flex items-center gap-2 text-xs pt-4 cursor-pointer" style={dim}>
               <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} />
               <span>Pin to top of stack</span>
+            </label>
+            <label className="flex items-center gap-2 text-xs pt-4 cursor-pointer" style={dim} title="Protect this stack from AI Organize or batch re-classification">
+              <input type="checkbox" checked={stackLocked} onChange={(e) => setStackLocked(e.target.checked)} />
+              <span>Lock stack (protect from auto-organize)</span>
             </label>
           </div>
 
@@ -382,6 +407,18 @@ function HubResourceCard({
                     <span className="truncate flex-1" style={dim}>
                       {sub.description || sub.rel_path}
                     </span>
+                    {(sub.rel_path.toLowerCase().endsWith(".md") || sub.rel_path.toLowerCase().endsWith(".mdc")) && (
+                      <button
+                        type="button"
+                        className="px-1.5 py-0.5 rounded border text-[11px] hover:bg-[var(--bg-hover)] shrink-0"
+                        style={{ ...border, color: "var(--accent)" }}
+                        disabled={promotingSub === sub.name}
+                        title="Promote this markdown skill into your editable Vault Skills tab"
+                        onClick={() => void promoteSub(sub)}
+                      >
+                        {promotingSub === sub.name ? "Promoting…" : "Promote to Skills"}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="px-1.5 py-0.5 rounded border font-mono text-[11px] hover:bg-[var(--bg-hover)] shrink-0"
@@ -442,14 +479,18 @@ function HubResourceCard({
 /** Engineering Hub: organize external design repos, spec packs, component libraries, and CLI tools for 3-tier MCP access. */
 export function HubView({
   savedMemories,
+  libraryItems,
   focusSlug,
   onOpenMemory,
+  onOpenSkill,
   onChanged,
   onToast,
 }: {
   savedMemories: ipc.Memory[];
+  libraryItems: ipc.LibraryItem[];
   focusSlug?: string | null;
   onOpenMemory: (slug: string) => void;
+  onOpenSkill: (name: string) => void;
   onChanged: () => void;
   onToast: (t?: Toast) => void;
 }) {
@@ -457,6 +498,11 @@ export function HubView({
   const [recipes, setRecipes] = useState<ipc.HubRecipe[]>([]);
   const [loading, setLoading] = useState(true);
   const [reindexing, setReindexing] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiProposal, setAiProposal] = useState<ipc.AiOrganizeProposal | null>(null);
+  const [selectedStackSlugs, setSelectedStackSlugs] = useState<Record<string, boolean>>({});
+  const [selectedRecipeSlugs, setSelectedRecipeSlugs] = useState<Record<string, boolean>>({});
+  const [aiApplying, setAiApplying] = useState(false);
   const [err, setErr] = useState("");
   const [query, setQuery] = useState("");
   const [selectedStack, setSelectedStack] = useState("all");
@@ -585,21 +631,57 @@ export function HubView({
     }
   };
 
-  const reindexAndOrganize = async () => {
+  const reindexFilesOnly = async () => {
     if (reindexing) return;
     setReindexing(true);
     setErr("");
     try {
-      const updated = await ipc.hubReindexAll(true);
-      const recs = await ipc.hubBootstrapRecipes();
+      const updated = await ipc.hubReindexAll(false);
       setItems(updated);
-      setRecipes(recs);
       onChanged();
-      onToast({ text: `Re-indexed ${updated.length} resource(s) and ${recs.length} workflow recipe(s).` });
+      onToast({ text: `Re-indexed ${updated.length} Hub resource(s) offline (stacks preserved).` });
     } catch (e) {
       setErr(friendlyError(e));
     } finally {
       setReindexing(false);
+    }
+  };
+
+  const runAiOrganize = async () => {
+    if (aiBusy) return;
+    setAiBusy(true);
+    setErr("");
+    try {
+      const proposal = await ipc.hubAiOrganize();
+      setAiProposal(proposal);
+      setSelectedStackSlugs(Object.fromEntries(proposal.stack_changes.map((s) => [s.slug, true])));
+      setSelectedRecipeSlugs(Object.fromEntries(proposal.recipes.map((r) => [r.slug, true])));
+      if (proposal.stack_changes.length === 0 && proposal.recipes.length === 0) {
+        onToast({ text: "Your Hub stacks and recipes already look clean — no changes proposed." });
+      }
+    } catch (e) {
+      setErr(friendlyError(e));
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const applyAiOrganize = async () => {
+    if (!aiProposal || aiApplying) return;
+    setAiApplying(true);
+    setErr("");
+    try {
+      const stacksToApply = aiProposal.stack_changes.filter((s) => selectedStackSlugs[s.slug]);
+      const recipesToApply = aiProposal.recipes.filter((r) => selectedRecipeSlugs[r.slug]);
+      const [sCount, rCount] = await ipc.hubApplyAiOrganize(stacksToApply, recipesToApply);
+      setAiProposal(null);
+      await load();
+      onChanged();
+      onToast({ text: `Applied ${sCount} stack update(s) and ${rCount} workflow recipe(s).` });
+    } catch (e) {
+      setErr(friendlyError(e));
+    } finally {
+      setAiApplying(false);
     }
   };
 
@@ -678,11 +760,16 @@ export function HubView({
     }
   };
 
-  const jumpToResource = (slug: string) => {
+  const jumpToResource = (resource: string) => {
+    const target = parseRecipeTarget(resource);
+    if (target.kind !== "hub") {
+      onOpenSkill(target.id);
+      return;
+    }
     setSelectedStack("all");
     setKindFilter("all");
     setQuery("");
-    setOpenSlug(slug);
+    setOpenSlug(target.id);
   };
 
   const createManual = async () => {
@@ -693,11 +780,13 @@ export function HubView({
     setSaving(true);
     setErr("");
     try {
+      const nextStack = newStack.trim() || "General";
       const saved = await ipc.hubSave({
         slug: "",
         name: newName.trim(),
         kind: newKind,
-        stack: newStack.trim() || "General",
+        stack: nextStack,
+        stack_locked: true,
         role: "",
         description: newDesc.trim(),
         repo: newRepo.trim(),
@@ -743,7 +832,7 @@ export function HubView({
       </datalist>
 
       <p className="text-xs mb-3" style={dim}>
-        Register external GitHub design systems (<span className="font-mono">DESIGN.md</span>), component/motion libraries, skill packs, and CLI tools. Connected AIs route tasks via <span className="font-mono">hub_plan</span> / <span className="font-mono">hub_search</span> and fetch one item at a time via <span className="font-mono">hub_get</span> — keeping {totalSubitems.toLocaleString()} indexed sub-items out of context until needed.
+        <strong>Hub</strong> holds cached external repos &amp; multi-file toolkits (<span className="font-mono">DESIGN.md</span>, component/motion libs, CLI tools); <strong>Skills</strong> holds your atomic playbooks (<span className="font-mono">SKILL.md</span> / <span className="font-mono">AGENT.md</span> / commands). <strong>Workflow Recipes</strong> chain both on demand via <span className="font-mono">hub_plan(task)</span> — keeping {totalSubitems.toLocaleString()} indexed sub-items out of context until needed.
       </p>
 
       {err && <div role="alert" className="mb-3 p-2.5 rounded text-sm error-box">{err}</div>}
@@ -796,18 +885,103 @@ export function HubView({
           + New tool card
         </button>
         {items.length > 0 && (
-          <button
-            type="button"
-            className={secondary + " text-xs !py-1"}
-            style={border}
-            disabled={reindexing}
-            title="Offline re-index cached repos, strip noisy sub-items, classify into clean stacks, and build recipes"
-            onClick={() => void reindexAndOrganize()}
-          >
-            {reindexing ? "Organizing…" : "Re-index & organize"}
-          </button>
+          <>
+            <button
+              type="button"
+              className={secondary + " text-xs !py-1"}
+              style={border}
+              disabled={reindexing}
+              title="Refresh metadata and indexed sub-items offline without overwriting your custom stacks"
+              onClick={() => void reindexFilesOnly()}
+            >
+              {reindexing ? "Re-indexing…" : "Re-index files"}
+            </button>
+            <button
+              type="button"
+              className={secondary + " text-xs !py-1"}
+              style={border}
+              disabled={aiBusy}
+              title="Use your configured AI model to organize unlocked stacks across any domain and suggest cross-system Workflow Recipes"
+              onClick={() => void runAiOrganize()}
+            >
+              {aiBusy ? "Planning with AI…" : "AI Organize & Recipes"}
+            </button>
+          </>
         )}
       </div>
+
+      {aiProposal && (aiProposal.stack_changes.length > 0 || aiProposal.recipes.length > 0) && (
+        <div className="ui-card p-3 mb-3 space-y-2.5 text-xs" style={{ background: "var(--bg-side)", borderColor: "var(--accent)" }}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-sm">AI Organization &amp; Recipe Proposal</span>
+            <span className="px-1.5 py-0.5 rounded font-mono text-[11px]" style={{ background: "var(--bg-hover)", color: "var(--fg-dim)" }}>
+              {aiProposal.provider} · {aiProposal.model}
+            </span>
+            <button type="button" className="ml-auto underline" style={dim} onClick={() => setAiProposal(null)}>
+              Dismiss
+            </button>
+          </div>
+
+          {aiProposal.stack_changes.length > 0 && (
+            <div className="space-y-1">
+              <div className="font-medium" style={dim}>Unlocked stack &amp; role updates ({aiProposal.stack_changes.length})</div>
+              {aiProposal.stack_changes.map((ch) => (
+                <label key={ch.slug} className="flex items-start gap-2 rounded border p-2 cursor-pointer" style={{ ...border, background: "var(--bg)" }}>
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={!!selectedStackSlugs[ch.slug]}
+                    onChange={(e) => setSelectedStackSlugs((prev) => ({ ...prev, [ch.slug]: e.target.checked }))}
+                  />
+                  <span className="flex-1">
+                    <span className="font-mono font-medium">{ch.slug}</span>:{" "}
+                    <span style={dim}>{ch.current_stack}</span> →{" "}
+                    <strong style={{ color: "var(--accent)" }}>{ch.proposed_stack}</strong>
+                    {ch.proposed_role ? <span> [{ch.proposed_role}]</span> : null}
+                    {ch.reason ? <span className="block text-[11px]" style={dim}>{ch.reason}</span> : null}
+                  </span>
+                </label>
+              ))}
+            </div>
+          )}
+
+          {aiProposal.recipes.length > 0 && (
+            <div className="space-y-1">
+              <div className="font-medium" style={dim}>Suggested Workflow Recipes ({aiProposal.recipes.length})</div>
+              {aiProposal.recipes.map((rec) => (
+                <label key={rec.slug} className="flex items-start gap-2 rounded border p-2 cursor-pointer" style={{ ...border, background: "var(--bg)" }}>
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={!!selectedRecipeSlugs[rec.slug]}
+                    onChange={(e) => setSelectedRecipeSlugs((prev) => ({ ...prev, [rec.slug]: e.target.checked }))}
+                  />
+                  <span className="flex-1">
+                    <strong>{rec.name}</strong> <span className="font-mono" style={dim}>({rec.slug} · {rec.stack})</span>
+                    <span className="block text-[11px]" style={dim}>{rec.description}</span>
+                    <span className="block text-[11px] font-mono mt-0.5" style={{ color: "var(--accent)" }}>
+                      {rec.steps.map((s) => (s.role ? `[${s.role}] ${s.resource}` : s.resource)).join(" → ")}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          )}
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className={primary + " text-xs !py-1"}
+              style={{ background: "var(--accent)" }}
+              disabled={aiApplying}
+              onClick={() => void applyAiOrganize()}
+            >
+              {aiApplying ? "Applying…" : "Apply selected"}
+            </button>
+            <button type="button" className="text-xs px-2 py-1" onClick={() => setAiProposal(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
 
       {items.length > 0 && (
         <div className="ui-card p-3 mb-3 space-y-2" style={{ background: "var(--bg-side)" }}>
@@ -877,10 +1051,24 @@ export function HubView({
                       value={st.resource}
                       onChange={(e) => setRecSteps((prev) => prev.map((x, i) => (i === idx ? { ...x, resource: e.target.value } : x)))}
                     >
-                      <option value="">Choose resource…</option>
-                      {items.map((it) => (
-                        <option key={it.slug} value={it.slug}>{it.slug}</option>
-                      ))}
+                      <option value="">Choose Hub tool or Vault skill…</option>
+                      <optgroup label="Hub Toolkits">
+                        {items.map((it) => (
+                          <option key={`h:${it.slug}`} value={it.slug}>{it.slug}</option>
+                        ))}
+                      </optgroup>
+                      {libraryItems.length > 0 && (
+                        <optgroup label="Vault Skills, Agents & Commands">
+                          {libraryItems.map((lib) => {
+                            const refVal = `${kindSingular(lib.kind)}:${lib.name}`;
+                            return (
+                              <option key={refVal} value={refVal}>
+                                {refVal}
+                              </option>
+                            );
+                          })}
+                        </optgroup>
+                      )}
                     </select>
                     <input
                       className="sm:col-span-2 px-2 py-1 rounded border bg-transparent text-xs"
@@ -919,7 +1107,7 @@ export function HubView({
 
           {recipes.length === 0 ? (
             <p className="text-xs" style={dim}>
-              No workflow recipes yet. Click <strong>Auto-generate</strong> or <strong>Re-index &amp; organize</strong> to build pipelines from your installed Hub resources.
+              No workflow recipes yet. Click <strong>Auto-generate</strong> or <strong>AI Organize &amp; Recipes</strong> to build pipelines from your installed Hub tools and Vault skills.
             </p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -1156,7 +1344,7 @@ export function HubView({
       ) : (
         filtered.map((res) => (
           <HubResourceCard
-            key={`${res.slug}:${res.updated}:${res.pinned}:${res.stack}:${res.role}:${res.subitems.length}`}
+            key={`${res.slug}:${res.updated}:${res.pinned}:${res.stack}:${res.stack_locked}:${res.role}:${res.subitems.length}`}
             res={res}
             savedMemories={savedMemories}
             open={openSlug === res.slug}

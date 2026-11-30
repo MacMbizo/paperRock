@@ -549,6 +549,7 @@ export interface HubResource {
   name: string;
   kind: HubKind;
   stack: string;
+  stack_locked: boolean;
   role: string;
   description: string;
   repo: string;
@@ -581,6 +582,21 @@ export interface HubRecipe {
   pinned: boolean;
 }
 
+export interface StackProposal {
+  slug: string;
+  current_stack: string;
+  proposed_stack: string;
+  proposed_role: string;
+  reason: string;
+}
+
+export interface AiOrganizeProposal {
+  stack_changes: StackProposal[];
+  recipes: HubRecipe[];
+  provider: string;
+  model: string;
+}
+
 export interface HubIngestFailure {
   source: string;
   reason: string;
@@ -605,3 +621,8 @@ export const hubRecipesList = () => invoke<HubRecipe[]>("hub_recipes_list");
 export const hubRecipeSave = (recipe: HubRecipe) => invoke<HubRecipe>("hub_recipe_save", { recipe });
 export const hubRecipeDelete = (slug: string) => invoke<void>("hub_recipe_delete", { slug });
 export const hubBootstrapRecipes = () => invoke<HubRecipe[]>("hub_bootstrap_recipes");
+export const hubPromoteSubitem = (slug: string, item: string, customName?: string) =>
+  invoke<LibraryItem>("hub_promote_subitem", { slug, item, customName });
+export const hubAiOrganize = () => invoke<AiOrganizeProposal>("hub_ai_organize");
+export const hubApplyAiOrganize = (stackChanges: StackProposal[], recipes: HubRecipe[]) =>
+  invoke<[number, number]>("hub_apply_ai_organize", { stackChanges, recipes });
