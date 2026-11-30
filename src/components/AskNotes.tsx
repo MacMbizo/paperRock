@@ -132,7 +132,7 @@ export function AskNotes({ onClose }: { onClose: () => void }) {
           className="px-4 py-2 rounded-lg text-on-accent text-sm disabled:opacity-50 inline-flex items-center gap-1.5"
           style={{ background: "var(--accent)" }}
         >
-          <Icon name="sparkles" size={14} />
+          <Icon name="messageSquare" size={14} />
           {busy ? "Searching…" : "Ask"}
         </button>
       </form>

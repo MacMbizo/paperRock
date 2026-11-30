@@ -288,7 +288,7 @@ export function Sidebar({ width }: { width: number }) {
       { id: "all", label: "All memories", icon: "list" },
       { id: "skills", label: "Skills bank", icon: "code" },
       { id: "projects", label: "Projects", icon: "table" },
-      { id: "growth", label: "Growth & nudges", icon: "sparkles", badge: growthAttention, warn: true },
+      { id: "growth", label: "Growth & nudges", icon: "sprout", badge: growthAttention, warn: true },
       { id: "health", label: "Health", icon: "refresh" },
     ];
     return (
@@ -568,7 +568,7 @@ export function Sidebar({ width }: { width: number }) {
               }}
               onClick={() => void openMemory("growth")}
             >
-              <span style={{ color: memoryOpen && memoryTab === "growth" ? "var(--accent)" : "var(--fg-dim)" }}><Icon name="sparkles" size={14} /></span>
+              <span style={{ color: memoryOpen && memoryTab === "growth" ? "var(--accent)" : "var(--fg-dim)" }}><Icon name="sprout" size={14} /></span>
               <span className="flex-1 truncate">Growth &amp; nudges</span>
               {growthAttention > 0 && (
                 <span className="min-w-4 text-[10px] leading-4 text-center px-1.5 rounded-full" style={{ background: "var(--warn)", color: "var(--on-warn)" }}>
