@@ -18,6 +18,7 @@ import { BatchOrganise } from "./components/BatchOrganise";
 import { AskNotes } from "./components/AskNotes";
 import { PromoteMemoryModal } from "./components/PromoteMemoryModal";
 import { ToastHost } from "./components/ToastHost";
+import { Welcome } from "./components/Welcome";
 import { Icon } from "./components/icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "./store";
@@ -422,6 +423,7 @@ export default function App() {
       <ToastHost />
       <DialogHost />
       <PromoteMemoryModal />
+      <Welcome />
       {aiSettingsOpen && <SettingsDialog onClose={() => setAiSettingsOpen(false)} />}
     </div>
   );

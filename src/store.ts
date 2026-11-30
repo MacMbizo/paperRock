@@ -40,6 +40,9 @@ interface State {
   aiSettingsOpen: boolean;
   /** which settings section to show when the dialog opens (null = the last one used) */
   settingsSection: string | null;
+  /** the first-run welcome walkthrough is shown on request (it also opens by itself on a first run) */
+  welcomeOpen: boolean;
+  setWelcomeOpen: (open: boolean) => void;
   /** the agent-memory inbox/digest workspace view is open */
   memoryOpen: boolean;
   /** optional initial/active tab inside Agent Memory */
@@ -226,6 +229,8 @@ export const useStore = create<State>((set, get) => {
     askOpen: false,
     aiSettingsOpen: false,
     settingsSection: null,
+    welcomeOpen: false,
+    setWelcomeOpen: (welcomeOpen) => set({ welcomeOpen }),
     memoryOpen: !initialLayout.notesEnabled,
     memoryTab: null,
     memoryFocusSlug: null,

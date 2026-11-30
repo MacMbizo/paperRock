@@ -348,6 +348,16 @@ export function CommandPalette() {
         setAiSettingsOpen(true);
       },
     },
+    {
+      id: "welcome",
+      section: "Workspace",
+      label: "Show the welcome tour",
+      keywords: "help getting started intro walkthrough first run onboarding",
+      run: () => {
+        close();
+        useStore.getState().setWelcomeOpen(true);
+      },
+    },
   ];
 
   const memoryMatches =
