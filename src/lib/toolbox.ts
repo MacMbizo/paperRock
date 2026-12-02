@@ -1,4 +1,37 @@
+import { matchesHubQuery } from "./hub";
 import type { HubResource, LibraryItem, SmartIngestPlaybookItem } from "./ipc";
+import { kindLabel, matchesSkillQuery } from "./skills";
+
+export type ToolboxTypeFilter = "all" | "recipes" | "toolkits" | "playbooks" | "skills" | "agents" | "commands";
+export type ToolboxSort = "upfront" | "name" | "updated";
+
+export type ToolboxRow =
+  | {
+      id: string;
+      source: "hub";
+      name: string;
+      typeLabel: string;
+      stack: string;
+      description: string;
+      pinned: boolean;
+      synthesized: boolean;
+      updated: string;
+      coverage: string;
+      hub: HubResource;
+    }
+  | {
+      id: string;
+      source: "skill";
+      name: string;
+      typeLabel: string;
+      stack: string;
+      description: string;
+      pinned: boolean;
+      synthesized: boolean;
+      updated: string;
+      coverage: string;
+      item: LibraryItem;
+    };
 
 export interface UnifiedStackCount {
   stack: string;
@@ -65,4 +98,118 @@ export function summarizePlaybooksByStack(items: SmartIngestPlaybookItem[]): { s
   return [...map.entries()]
     .map(([stack, count]) => ({ stack, count }))
     .sort((a, b) => b.count - a.count || a.stack.localeCompare(b.stack));
+}
+
+/** Merge Hub Toolkits and Vault Playbooks into one unified, filterable, sortable capability table. */
+export function buildToolboxRows({
+  libraryItems,
+  hubItems,
+  stackFilter,
+  typeFilter,
+  query,
+  sortBy,
+}: {
+  libraryItems: LibraryItem[];
+  hubItems: HubResource[];
+  stackFilter: string;
+  typeFilter: ToolboxTypeFilter;
+  query: string;
+  sortBy: ToolboxSort;
+}): ToolboxRow[] {
+  if (typeFilter === "recipes" || stackFilter === "recipes") return [];
+  const rows: ToolboxRow[] = [];
+
+  const includeHub = typeFilter === "all" || typeFilter === "toolkits";
+  if (includeHub) {
+    for (const hub of hubItems) {
+      const stack = normalizeStackName(hub.stack);
+      if (stackFilter === "active" && !hub.pinned) continue;
+      if (stackFilter === "synthesized") continue;
+      if (stackFilter !== "all" && stackFilter !== "active" && stackFilter !== stack) continue;
+      if (!matchesHubQuery(hub, query)) continue;
+      rows.push({
+        id: `hub:${hub.slug}`,
+        source: "hub",
+        name: hub.name,
+        typeLabel: "Toolkit",
+        stack,
+        description: hub.description,
+        pinned: hub.pinned,
+        synthesized: false,
+        updated: hub.updated,
+        coverage: hub.subitems.length > 0 ? `${hub.subitems.length} sub-items` : "Cached toolkit",
+        hub,
+      });
+    }
+  }
+
+  const includeSkills =
+    typeFilter === "all" ||
+    typeFilter === "playbooks" ||
+    typeFilter === "skills" ||
+    typeFilter === "agents" ||
+    typeFilter === "commands";
+  if (includeSkills) {
+    for (const item of libraryItems) {
+      if (
+        (typeFilter === "skills" || typeFilter === "agents" || typeFilter === "commands") &&
+        item.kind !== typeFilter
+      ) {
+        continue;
+      }
+      const stack = normalizeStackName(item.category);
+      if (stackFilter === "active" && !item.pinned && !item.synthesized) continue;
+      if (stackFilter === "synthesized" && !item.synthesized) continue;
+      if (stackFilter !== "all" && stackFilter !== "active" && stackFilter !== "synthesized" && stackFilter !== stack) {
+        continue;
+      }
+      if (!matchesSkillQuery(item, query)) continue;
+      rows.push({
+        id: `skill:${item.kind}:${item.name}`,
+        source: "skill",
+        name: item.kind === "commands" ? `/${item.name}` : item.name,
+        typeLabel: kindLabel(item.kind),
+        stack,
+        description: item.description,
+        pinned: item.pinned,
+        synthesized: item.synthesized,
+        updated: item.updated,
+        coverage: item.synthesized
+          ? `Synthesized v${Math.max(1, item.revision || 1)}`
+          : item.source === "workspace"
+            ? "Project"
+            : "Vault",
+        item,
+      });
+    }
+  }
+
+  rows.sort((a, b) => {
+    if (sortBy === "name") {
+      return a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+    }
+    if (sortBy === "updated") {
+      return b.updated.localeCompare(a.updated) || a.name.localeCompare(b.name);
+    }
+    // "upfront": pinned first, then toolkits/synthesized, then A-Z
+    return (
+      Number(b.pinned) - Number(a.pinned) ||
+      Number(b.synthesized) - Number(a.synthesized) ||
+      a.name.localeCompare(b.name)
+    );
+  });
+
+  return rows;
+}
+
+/** Slice rows into deterministic 1-indexed pages. */
+export function paginateRows<T>(rows: T[], page: number, pageSize = 25): { items: T[]; page: number; totalPages: number } {
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+  const safePage = Math.min(totalPages, Math.max(1, page));
+  const start = (safePage - 1) * pageSize;
+  return {
+    items: rows.slice(start, start + pageSize),
+    page: safePage,
+    totalPages,
+  };
 }

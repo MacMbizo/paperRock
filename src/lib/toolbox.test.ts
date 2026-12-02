@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HubResource, LibraryItem } from "./ipc";
-import { normalizeStackName, summarizePlaybooksByStack, unifiedStackCounts } from "./toolbox";
+import { buildToolboxRows, normalizeStackName, paginateRows, summarizePlaybooksByStack, unifiedStackCounts } from "./toolbox";
 
 const lib = (over: Partial<LibraryItem>): LibraryItem => ({
   kind: "skills",
@@ -85,5 +85,42 @@ describe("unified toolbox helpers", () => {
       { stack: "Data & Research", count: 2 },
       { stack: "Security & Compliance", count: 1 },
     ]);
+  });
+
+  it("builds unified rows across toolkits and playbooks with filtering and pagination", () => {
+    const items = [
+      lib({ name: "a11y", category: "UI & Design", pinned: true }),
+      lib({ kind: "commands", name: "audit-ui", category: "UI & Design" }),
+      lib({ name: "sec-check", category: "Security & Compliance", synthesized: true, revision: 3 }),
+    ];
+    const hubs = [
+      hub({ slug: "impeccable", name: "impeccable", stack: "Web UI Craft", pinned: true }),
+      hub({ slug: "blender-mcp", name: "blender-mcp", stack: "3D & Blender" }),
+    ];
+
+    const all = buildToolboxRows({
+      libraryItems: items,
+      hubItems: hubs,
+      stackFilter: "all",
+      typeFilter: "all",
+      query: "",
+      sortBy: "upfront",
+    });
+    expect(all.map((r) => r.name)).toEqual(["a11y", "impeccable", "sec-check", "/audit-ui", "blender-mcp"]);
+
+    const uiOnly = buildToolboxRows({
+      libraryItems: items,
+      hubItems: hubs,
+      stackFilter: "UI & Design",
+      typeFilter: "playbooks",
+      query: "",
+      sortBy: "name",
+    });
+    expect(uiOnly.map((r) => r.name)).toEqual(["/audit-ui", "a11y"]);
+
+    const paged = paginateRows(all, 2, 2);
+    expect(paged.totalPages).toBe(3);
+    expect(paged.page).toBe(2);
+    expect(paged.items.map((r) => r.name)).toEqual(["sec-check", "/audit-ui"]);
   });
 });

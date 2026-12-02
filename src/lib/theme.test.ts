@@ -11,7 +11,9 @@ describe("theme", () => {
   it("falls back to defaults for missing or invalid data and migrates legacy themes", () => {
     expect(parseTheme(null)).toEqual(DEFAULT_THEME);
     expect(parseTheme({ mode: "neon", accent: 5, style: "unknown" })).toEqual(DEFAULT_THEME);
-    expect(parseTheme({ mode: "dark", accent: "rose" })).toEqual({ style: "editorial", mode: "dark", accent: "rose" });
+    expect(parseTheme({ mode: "dark", accent: "rose" })).toEqual({ style: "obsidian", mode: "dark", accent: "rose" });
+    expect(parseTheme({ style: "obsidian", mode: "dark", accent: "auto" })).toEqual({ style: "obsidian", mode: "dark", accent: "auto" });
+    expect(parseTheme({ style: "editorial", mode: "system", accent: "auto" })).toEqual({ style: "editorial", mode: "system", accent: "auto" });
     expect(parseTheme({ style: "graphite", mode: "dark", accent: "auto" })).toEqual({ style: "graphite", mode: "dark", accent: "auto" });
     expect(parseTheme({ style: "neural", mode: "dark", accent: "auto" })).toEqual({ style: "neural", mode: "dark", accent: "auto" });
     expect(parseTheme({ style: "phosphor", mode: "light", accent: "auto" })).toEqual({ style: "phosphor", mode: "light", accent: "auto" });
@@ -38,6 +40,10 @@ describe("theme", () => {
 
   it("sets and clears data attributes on the root", () => {
     const root = document.createElement("div");
+    applyTheme({ style: "obsidian", mode: "dark", accent: "auto" }, root);
+    expect(root.dataset.style).toBe("obsidian");
+    expect(root.dataset.theme).toBe("dark");
+    expect(root.dataset.accent).toBeUndefined();
     applyTheme({ style: "graphite", mode: "dark", accent: "violet" }, root);
     expect(root.dataset.style).toBe("graphite");
     expect(root.dataset.theme).toBe("dark");
@@ -56,10 +62,11 @@ describe("theme", () => {
     expect(nextMode("light")).toBe("dark");
     expect(nextMode("dark")).toBe("system");
 
+    expect(nextStyle("obsidian")).toBe("editorial");
     expect(nextStyle("editorial")).toBe("swiss");
     expect(nextStyle("swiss")).toBe("graphite");
     expect(nextStyle("graphite")).toBe("neural");
     expect(nextStyle("neural")).toBe("phosphor");
-    expect(nextStyle("phosphor")).toBe("editorial");
+    expect(nextStyle("phosphor")).toBe("obsidian");
   });
 });

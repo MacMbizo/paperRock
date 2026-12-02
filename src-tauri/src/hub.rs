@@ -174,7 +174,7 @@ pub struct StackSummary {
     pub kinds: Vec<String>,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct HubSearchHit {
     pub resource_slug: String,
     pub resource_name: String,
@@ -183,6 +183,33 @@ pub struct HubSearchHit {
     pub description: String,
     pub matched_subitem: Option<SubItem>,
     pub score: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TaskPlanTasteNote {
+    pub slug: String,
+    pub description: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TaskPlanPlaybook {
+    pub kind: String,
+    pub name: String,
+    pub description: String,
+    pub stack: String,
+    pub score: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TaskPlanOverview {
+    pub task: String,
+    pub recipes: Vec<HubRecipe>,
+    pub resources: Vec<HubSearchHit>,
+    pub playbooks: Vec<TaskPlanPlaybook>,
+    pub taste_notes: Vec<TaskPlanTasteNote>,
+    pub routed_tokens: usize,
+    pub naive_tokens: usize,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -2223,6 +2250,153 @@ pub fn plan_for_task(vault: &Path, task: &str) -> HubPlanResult {
     }
 }
 
+/// Produce a structured overview of `hub_plan` routing (recipes, toolkits, vault playbooks,
+/// personal taste notes, and routed vs. naive token estimates) for the desktop AI Context Inspector.
+pub fn plan_task_overview(
+    vault: &Path,
+    ws: Option<&Path>,
+    task: &str,
+    local_client: bool,
+) -> TaskPlanOverview {
+    let plan = plan_for_task(vault, task);
+    let mut in_recipe_lib = HashSet::new();
+    for (r, _) in &plan.recipes {
+        for step in &r.steps {
+            if let StepTarget::Library { kind, name } = parse_step_target(&step.resource) {
+                in_recipe_lib.insert(format!("{}:{name}", crate::library::singular(kind)).to_lowercase());
+            }
+        }
+    }
+
+    let playbooks: Vec<TaskPlanPlaybook> = crate::library::recommend_skills(vault, ws, &[], task, 5)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, rec)| {
+            let key = format!("{}:{}", crate::library::singular(&rec.item.kind), rec.item.name).to_lowercase();
+            if in_recipe_lib.contains(&key) {
+                return None;
+            }
+            Some(TaskPlanPlaybook {
+                kind: rec.item.kind,
+                name: rec.item.name,
+                description: rec.item.description,
+                stack: rec.item.category,
+                score: 100usize.saturating_sub(idx * 15),
+            })
+        })
+        .collect();
+
+    let mut target_slugs: Vec<String> = vec![];
+    for (r, _) in &plan.recipes {
+        for step in &r.steps {
+            if !target_slugs.contains(&step.resource) {
+                target_slugs.push(step.resource.clone());
+            }
+        }
+    }
+    for h in &plan.resources {
+        if !target_slugs.contains(&h.resource_slug) {
+            target_slugs.push(h.resource_slug.clone());
+        }
+    }
+    for pb in &playbooks {
+        let key = format!("{}:{}", crate::library::singular(&pb.kind), pb.name);
+        if !target_slugs.contains(&key) {
+            target_slugs.push(key);
+        }
+    }
+
+    let link_keys: Vec<String> = target_slugs
+        .iter()
+        .map(|s| match parse_step_target(s) {
+            StepTarget::Hub { slug } => format!("hub:{slug}").to_lowercase(),
+            StepTarget::Library { kind, name } => format!("{}:{name}", crate::library::singular(kind)).to_lowercase(),
+        })
+        .collect();
+    let slug_lowers: Vec<String> = target_slugs
+        .iter()
+        .map(|s| match parse_step_target(s) {
+            StepTarget::Hub { slug } => slug.to_lowercase(),
+            StepTarget::Library { name, .. } => name.to_lowercase(),
+        })
+        .collect();
+
+    let today = crate::memory::today();
+    let taste_notes: Vec<TaskPlanTasteNote> = if link_keys.is_empty() {
+        vec![]
+    } else {
+        crate::memory::scan(vault)
+            .into_iter()
+            .filter(|m| {
+                crate::memory::live(m, &today)
+                    && crate::memory::visible_to(m, local_client)
+                    && m.share != "local"
+            })
+            .filter(|m| {
+                m.linked.iter().any(|lk| link_keys.iter().any(|k| lk.eq_ignore_ascii_case(k)))
+                    || m.tags.iter().any(|tg| slug_lowers.iter().any(|s| tg.trim().eq_ignore_ascii_case(s)))
+            })
+            .map(|m| TaskPlanTasteNote {
+                slug: m.slug,
+                description: m.description,
+                body: m.body,
+            })
+            .collect()
+    };
+
+    let recipes: Vec<HubRecipe> = plan.recipes.into_iter().map(|(r, _)| r).collect();
+    let mut routed_chars = 0usize;
+    for r in &recipes {
+        routed_chars += r.name.len() + r.description.len();
+        for st in &r.steps {
+            routed_chars += st.resource.len() + st.role.len() + st.instruction.len() + 24;
+        }
+    }
+    for h in &plan.resources {
+        routed_chars += h.resource_slug.len() + h.description.len() + 48;
+        if let Some(sub) = &h.matched_subitem {
+            routed_chars += sub.name.len() + sub.description.len() + 32;
+        }
+    }
+    for pb in &playbooks {
+        routed_chars += pb.name.len() + pb.description.len() + 32;
+    }
+    for tn in &taste_notes {
+        routed_chars += tn.description.len() + tn.body.len() + 24;
+    }
+    let has_matches = !recipes.is_empty()
+        || !plan.resources.is_empty()
+        || !playbooks.is_empty()
+        || !taste_notes.is_empty();
+    let routed_tokens = if has_matches {
+        (routed_chars / 4).max(120)
+    } else {
+        0
+    };
+
+    let mut naive_chars = 0usize;
+    for res in scan(vault) {
+        naive_chars += res.name.len() + res.description.len() + res.body.len();
+        for sub in &res.subitems {
+            naive_chars += sub.name.len() + sub.title.len() + sub.description.len() + 40;
+        }
+    }
+    for item in crate::library::scan_combined(Some(vault), ws) {
+        naive_chars += item.name.len() + item.description.len() + item.body.len();
+    }
+    let naive_tokens = if naive_chars == 0 { 0 } else { (naive_chars / 4).max(routed_tokens) };
+
+    TaskPlanOverview {
+        task: task.trim().to_string(),
+        recipes,
+        resources: plan.resources,
+        playbooks,
+        taste_notes,
+        routed_tokens,
+        naive_tokens,
+    }
+}
+
 /// Promote one markdown sub-item from a cached Engineering Hub repo into `<vault>/skills/<name>/SKILL.md`
 /// so users can pin, edit, or slash-invoke it directly from the Skills tab while preserving upstream provenance.
 pub fn promote_subitem_to_skill(
@@ -3041,6 +3215,104 @@ mod tests {
         let again = smart_ingest(&vault, &pack_dir.to_string_lossy());
         assert_eq!(again.sources[0].imported_playbooks.len(), 0);
         assert_eq!(again.sources[0].skipped_duplicates, 3);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plan_task_overview_routes_recipes_playbooks_and_taste() {
+        let root = tmp("plan-overview");
+        let vault = root.join("vault");
+        memory::init_vault(&vault).unwrap();
+
+        let ui_dir = root.join("ui-craft");
+        fs::create_dir_all(ui_dir.join("src")).unwrap();
+        fs::write(ui_dir.join("README.md"), "# UI Craft\n\nDesign system tokens and pricing cards.\n").unwrap();
+        fs::write(ui_dir.join("src/Card.tsx"), "export const Card = () => null;").unwrap();
+        fs::write(ui_dir.join("src/Button.tsx"), "export const Button = () => null;").unwrap();
+        fs::write(ui_dir.join("src/Grid.tsx"), "export const Grid = () => null;").unwrap();
+        ingest_sources(&vault, &ui_dir.to_string_lossy(), "UI & Design");
+
+        save_recipe(
+            &vault,
+            HubRecipe {
+                slug: "ui-polish".into(),
+                name: "UI Polish".into(),
+                description: "Design system polish workflow".into(),
+                stack: "UI & Design".into(),
+                triggers: vec!["pricing page".into(), "design".into()],
+                steps: vec![RecipeStep {
+                    resource: "ui-craft".into(),
+                    role: "Components".into(),
+                    instruction: "Use crisp card layout".into(),
+                    item: String::new(),
+                }],
+                pinned: true,
+            },
+        )
+        .unwrap();
+
+        crate::library::save_vault_item_full(
+            &vault,
+            "skills",
+            "contrast-check",
+            "Verify WCAG contrast on pricing tables",
+            "Check foreground and background contrast ratios.",
+            &[],
+            "",
+            &["pricing".into(), "design".into()],
+            "user",
+            "",
+            "",
+            "UI & Design",
+            false,
+            None,
+        )
+        .unwrap();
+
+        memory::remember(
+            &vault,
+            memory::Req {
+                name: "Shared UI rule".into(),
+                mtype: "preference".into(),
+                description: "Prefer matte charcoal cards".into(),
+                body: "Avoid pure black surfaces.".into(),
+                share: Some("any".into()),
+                explicit: true,
+                origin: "user".into(),
+                linked: vec!["hub:ui-craft".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        memory::remember(
+            &vault,
+            memory::Req {
+                name: "Local UI secret".into(),
+                mtype: "preference".into(),
+                description: "Internal local studio note".into(),
+                body: "Local endpoint only.".into(),
+                share: Some("local-only".into()),
+                explicit: true,
+                origin: "user".into(),
+                linked: vec!["hub:ui-craft".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let cloud = plan_task_overview(&vault, None, "build a pricing page design", false);
+        assert_eq!(cloud.recipes.len(), 1);
+        assert_eq!(cloud.recipes[0].slug, "ui-polish");
+        assert!(cloud.playbooks.iter().any(|p| p.name == "contrast-check"));
+        assert!(cloud.taste_notes.iter().any(|n| n.description.contains("matte charcoal")));
+        assert!(!cloud.taste_notes.iter().any(|n| n.description.contains("Internal local studio note")));
+        assert!(cloud.routed_tokens >= 120);
+        assert!(cloud.naive_tokens >= cloud.routed_tokens);
+
+        let local = plan_task_overview(&vault, None, "build a pricing page design", true);
+        assert!(local.taste_notes.iter().any(|n| n.description.contains("Internal local studio note")));
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -1,4 +1,4 @@
-export type ThemeStyle = "editorial" | "swiss" | "graphite" | "neural" | "phosphor";
+export type ThemeStyle = "obsidian" | "editorial" | "swiss" | "graphite" | "neural" | "phosphor";
 export type Mode = "system" | "light" | "dark";
 export type Accent = "auto" | "blue" | "violet" | "green" | "orange" | "rose";
 
@@ -9,6 +9,12 @@ export interface Theme {
 }
 
 export const STYLES: { id: ThemeStyle; label: string; hint: string; swatches: [string, string, string] }[] = [
+  {
+    id: "obsidian",
+    label: "Obsidian Pro",
+    hint: "Matte charcoal layers, crisp 1px hairlines, electric indigo CTA & mint highlights",
+    swatches: ["#111114", "#1a1a21", "#5b5bf7"],
+  },
   {
     id: "editorial",
     label: "Warm Editorial",
@@ -52,7 +58,7 @@ export const ACCENTS: { id: Accent; label: string; swatch: string }[] = [
 ];
 
 const KEY = "paperrock.theme";
-export const DEFAULT_THEME: Theme = { style: "editorial", mode: "system", accent: "auto" };
+export const DEFAULT_THEME: Theme = { style: "obsidian", mode: "dark", accent: "auto" };
 
 /** Validate untrusted stored data; anything unexpected falls back to defaults while preserving legacy settings. */
 export function parseTheme(raw: unknown): Theme {

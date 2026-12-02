@@ -651,4 +651,40 @@ export const hubPromoteSubitem = (slug: string, item: string, customName?: strin
 export const hubAiOrganize = () => invoke<AiOrganizeProposal>("hub_ai_organize");
 export const hubApplyAiOrganize = (stackChanges: StackProposal[], recipes: HubRecipe[]) =>
   invoke<[number, number]>("hub_apply_ai_organize", { stackChanges, recipes });
+export interface HubSearchHit {
+  resource_slug: string;
+  resource_name: string;
+  kind: HubKind | string;
+  stack: string;
+  description: string;
+  matched_subitem: HubSubItem | null;
+  score: number;
+}
+
+export interface TaskPlanTasteNote {
+  slug: string;
+  description: string;
+  body: string;
+}
+
+export interface TaskPlanPlaybook {
+  kind: LibraryKind | string;
+  name: string;
+  description: string;
+  stack: string;
+  score: number;
+}
+
+export interface TaskPlanOverview {
+  task: string;
+  recipes: HubRecipe[];
+  resources: HubSearchHit[];
+  playbooks: TaskPlanPlaybook[];
+  taste_notes: TaskPlanTasteNote[];
+  routed_tokens: number;
+  naive_tokens: number;
+}
+
 export const hubSmartIngest = (sources: string) => invoke<SmartIngestResult>("hub_smart_ingest", { sources });
+export const hubPlan = (task: string, localClient = false) =>
+  invoke<TaskPlanOverview>("hub_plan", { task, localClient });

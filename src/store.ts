@@ -12,7 +12,27 @@ import { dailyNotePath, dailyNoteTemplate } from "./lib/daily";
 import type { PaletteMode } from "./lib/commands";
 import { clampSidebarWidth, clampSplitRatio, loadLayout, saveLayout } from "./lib/layout";
 
-export type MemoryTab = "inbox" | "changes" | "decisions" | "all" | "skills" | "hub" | "projects" | "growth" | "health" | "activity";
+export type MemoryTab =
+  | "inbox"
+  | "pulse"
+  | "changes"
+  | "decisions"
+  | "all"
+  | "skills"
+  | "hub"
+  | "projects"
+  | "growth"
+  | "health"
+  | "activity"
+  | "router";
+
+export interface ToolboxSummary {
+  total: number;
+  active: number;
+  synthesized: number;
+  recipes: number;
+  stacks: { stack: string; total: number }[];
+}
 
 export interface ToastItem {
   id: number;
@@ -55,6 +75,17 @@ interface State {
   promoteDraft: { notePath: string; text: string } | null;
   /** what needs review in the memory vault (null when there is no vault) */
   memoryDigest: ipc.MemoryDigest | null;
+  /** active stack filter inside Toolbox ("all" | "active" | "synthesized" | "recipes" | <StackName>) */
+  toolboxStack: string;
+  toolboxSummary: ToolboxSummary;
+  routerSubtab: "simulator" | "briefing";
+  ingestModalOpen: boolean;
+  createAction: "memory" | "skills" | "agents" | "commands" | null;
+  setToolboxStack: (stack: string) => void;
+  setToolboxSummary: (summary: ToolboxSummary) => void;
+  setRouterSubtab: (tab: "simulator" | "briefing") => void;
+  setIngestModalOpen: (open: boolean) => void;
+  setCreateAction: (kind: "memory" | "skills" | "agents" | "commands" | null) => void;
   paletteOpen: boolean;
   paletteMode: PaletteMode;
   sidebarOpen: boolean;
@@ -237,6 +268,16 @@ export const useStore = create<State>((set, get) => {
     memoryVersion: 0,
     promoteDraft: null,
     memoryDigest: null,
+    toolboxStack: "all",
+    toolboxSummary: { total: 0, active: 0, synthesized: 0, recipes: 0, stacks: [] },
+    routerSubtab: "simulator",
+    ingestModalOpen: false,
+    createAction: null,
+    setToolboxStack: (toolboxStack) => set({ toolboxStack }),
+    setToolboxSummary: (toolboxSummary) => set({ toolboxSummary }),
+    setRouterSubtab: (routerSubtab) => set({ routerSubtab }),
+    setIngestModalOpen: (ingestModalOpen) => set({ ingestModalOpen }),
+    setCreateAction: (createAction) => set({ createAction }),
     paletteOpen: false,
     paletteMode: "text",
     sidebarOpen: initialLayout.sidebarOpen,

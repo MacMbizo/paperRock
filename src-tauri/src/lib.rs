@@ -1541,6 +1541,23 @@ async fn hub_smart_ingest(app: tauri::AppHandle, sources: String) -> Result<hub:
 }
 
 #[tauri::command]
+fn hub_plan(
+    app: tauri::AppHandle,
+    ws: State<Workspace>,
+    task: String,
+    local_client: Option<bool>,
+) -> Result<hub::TaskPlanOverview, String> {
+    let vault = vault_of(&app)?;
+    let workspace = ws.0.lock().unwrap().clone();
+    Ok(hub::plan_task_overview(
+        &vault,
+        workspace.as_deref(),
+        &task,
+        local_client.unwrap_or(false),
+    ))
+}
+
+#[tauri::command]
 fn memory_health(app: tauri::AppHandle) -> Result<memory::Health, String> {
     Ok(memory::health(&vault_of(&app)?))
 }
@@ -2055,6 +2072,7 @@ pub fn run() {
             hub_ai_organize,
             hub_apply_ai_organize,
             hub_smart_ingest,
+            hub_plan,
             memory_health,
             memory_create,
             claude_mcp_status,

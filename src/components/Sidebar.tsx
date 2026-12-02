@@ -1,3 +1,4 @@
+import { applyTheme, loadTheme, nextStyle, saveTheme, STYLES } from "../lib/theme";
 import { attentionCount } from "../lib/memory";
 import { Icon, IconButton } from "./icons";
 import { useState } from "react";
@@ -262,18 +263,18 @@ export function Sidebar({ width }: { width: number }) {
     memoryDigest,
     notesEnabled,
     setNotesEnabled,
+    toolboxStack,
+    setToolboxStack,
+    toolboxSummary,
+    routerSubtab,
+    setRouterSubtab,
+    pushToast,
   } = useStore();
   const attention = attentionCount(memoryDigest);
   const growthAttention = memoryDigest ? (memoryDigest.growth_due ? 1 : 0) + (memoryDigest.focus_due ?? 0) : 0;
   const effectiveMemoryTab =
     memoryTab ??
-    (memoryDigest
-      ? memoryDigest.inbox > 0
-        ? "inbox"
-        : memoryDigest.new.length + memoryDigest.updated.length > 0
-          ? "changes"
-          : "all"
-      : "inbox");
+    ((memoryDigest?.inbox ?? 0) > 0 ? "inbox" : "pulse");
   const [picking, setPicking] = useState(false);
   const [wsOpen, setWsOpen] = useState(false);
   const [menuFor, setMenuFor] = useState<string | null>(null);
@@ -282,90 +283,245 @@ export function Sidebar({ width }: { width: number }) {
   const allDirs = collectDirs(tree);
 
   if (!notesEnabled) {
-    const hubItems: { id: NonNullable<typeof memoryTab>; label: string; icon: React.ComponentProps<typeof Icon>["name"]; badge?: number; warn?: boolean }[] = [
-      { id: "inbox", label: "Inbox", icon: "memory", badge: memoryDigest?.inbox },
-      { id: "decisions", label: "Decisions", icon: "check" },
-      { id: "all", label: "All memories", icon: "list" },
-      { id: "skills", label: "Toolbox", icon: "code" },
-      { id: "projects", label: "Projects", icon: "table" },
-      { id: "growth", label: "Growth & nudges", icon: "sprout", badge: growthAttention, warn: true },
-      { id: "health", label: "Health", icon: "refresh" },
+    type RailSection = "pulse" | "memory" | "toolbox" | "router";
+    const activeRail: RailSection =
+      effectiveMemoryTab === "skills" || effectiveMemoryTab === "hub"
+        ? "toolbox"
+        : effectiveMemoryTab === "router"
+          ? "router"
+          : effectiveMemoryTab === "all" ||
+              effectiveMemoryTab === "decisions" ||
+              effectiveMemoryTab === "projects" ||
+              effectiveMemoryTab === "health"
+            ? "memory"
+            : "pulse";
+
+    const railSections: { id: RailSection; label: string; icon: React.ComponentProps<typeof Icon>["name"]; dot?: boolean }[] = [
+      { id: "pulse", label: "Pulse & Inbox", icon: "inbox", dot: (memoryDigest?.inbox ?? 0) > 0 || growthAttention > 0 },
+      { id: "memory", label: "Memory Vault", icon: "memory" },
+      { id: "toolbox", label: "Toolbox", icon: "grid" },
+      { id: "router", label: "AI Context & Router", icon: "compass" },
     ];
+
+    const cycleStyle = () => {
+      const cur = loadTheme();
+      const next = { ...cur, style: nextStyle(cur.style) };
+      saveTheme(next);
+      applyTheme(next);
+      const label = STYLES.find((s) => s.id === next.style)?.label ?? next.style;
+      pushToast("info", `Theme: ${label}`);
+    };
+
+    const subNavBtn = (
+      key: string,
+      label: string,
+      active: boolean,
+      onClick: () => void,
+      badge?: number | string,
+      warn?: boolean,
+    ) => (
+      <button
+        key={key}
+        type="button"
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs hover:bg-[var(--bg-hover)]"
+        style={{
+          background: active ? "var(--bg-surface-2)" : undefined,
+          color: active ? "var(--fg)" : "var(--fg-dim)",
+          fontWeight: active ? 600 : 400,
+        }}
+        onClick={onClick}
+      >
+        <span className="truncate">{label}</span>
+        {badge !== undefined && badge !== 0 && badge !== "" ? (
+          <span
+            className="pr-num min-w-5 text-[11px] leading-4 text-center px-1.5 rounded-full"
+            style={
+              warn
+                ? { background: "var(--warn-bg)", color: "var(--warn)" }
+                : active
+                  ? { background: "var(--mint-bg)", color: "var(--mint)" }
+                  : { color: "var(--fg-dim)" }
+            }
+          >
+            {badge}
+          </span>
+        ) : null}
+      </button>
+    );
+
+    const changesCount = memoryDigest ? memoryDigest.new.length + memoryDigest.updated.length : 0;
+
     return (
       <aside
-        className="shrink-0 flex flex-col border-r"
-        style={{ width, background: "var(--bg-side)", borderColor: "var(--border)" }}
+        aria-label="Vault navigation"
+        className="shrink-0 flex border-r select-none"
+        style={{ width, borderColor: "var(--border)" }}
       >
-        <div className="px-3 pt-3 pb-2 flex items-center gap-2">
-          <span
-            className="w-6 h-6 rounded-md shrink-0 inline-flex items-center justify-center text-xs font-bold text-on-accent"
-            style={{ background: "var(--accent)" }}
-            aria-hidden="true"
-          >
-            pR
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="font-semibold text-sm leading-tight truncate">paperRock</div>
-            <div className="text-[11px] leading-tight truncate" style={{ color: "var(--fg-dim)" }}>Memory &amp; Skills</div>
+        {/* Tier 1: Slim Icon Rail (56px) */}
+        <div
+          className="w-[56px] shrink-0 border-r flex flex-col items-center py-3 justify-between"
+          style={{ background: "var(--bg-rail)", borderColor: "var(--border)" }}
+        >
+          <div className="flex flex-col items-center gap-2.5 w-full">
+            <button
+              type="button"
+              title="paperRock Vault Pulse"
+              aria-label="paperRock Vault Pulse"
+              className="w-10 h-10 rounded-xl flex items-center justify-center mb-1 text-xs font-bold text-on-accent"
+              style={{
+                background: "radial-gradient(circle at 30% 30%, var(--accent), color-mix(in srgb, var(--accent) 45%, transparent))",
+                boxShadow: "0 0 16px var(--accent-soft)",
+              }}
+              onClick={() => void openMemory((memoryDigest?.inbox ?? 0) > 0 ? "inbox" : "pulse")}
+            >
+              pR
+            </button>
+
+            {railSections.map((sec) => {
+              const active = activeRail === sec.id;
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  title={sec.label}
+                  aria-label={sec.label}
+                  aria-current={active ? "page" : undefined}
+                  className="relative w-10 h-10 rounded-xl flex items-center justify-center transition-colors hover:bg-[var(--bg-hover)]"
+                  style={{
+                    background: active ? "var(--rail-active-bg)" : undefined,
+                    color: active ? "var(--rail-active-fg)" : "var(--fg-dim)",
+                  }}
+                  onClick={() => {
+                    if (sec.id === "pulse") {
+                      void openMemory((memoryDigest?.inbox ?? 0) > 0 ? "inbox" : "pulse");
+                    } else if (sec.id === "memory") {
+                      void openMemory("all");
+                    } else if (sec.id === "toolbox") {
+                      setToolboxStack("all");
+                      void openMemory("skills");
+                    } else {
+                      void openMemory("router");
+                    }
+                  }}
+                >
+                  <Icon name={sec.icon} size={18} />
+                  {sec.dot && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full"
+                      style={{ background: "var(--mint)" }}
+                    />
+                  )}
+                </button>
+              );
+            })}
           </div>
-          <IconButton icon="settings" size={15} label="Settings (Ctrl+,)" onClick={() => setAiSettingsOpen(true)} />
-          <IconButton icon="panelLeft" size={15} label="Hide sidebar (Ctrl+\)" onClick={toggleSidebar} />
+
+          <div className="flex flex-col items-center gap-1.5">
+            <IconButton icon="moon" size={16} label="Cycle visual theme" onClick={cycleStyle} />
+            <IconButton icon="settings" size={16} label="Settings (Ctrl+,)" onClick={() => setAiSettingsOpen(true)} />
+            <IconButton icon="panelLeft" size={16} label="Hide sidebar (Ctrl+\)" onClick={toggleSidebar} />
+          </div>
         </div>
 
-        <div className="px-2.5 pb-2.5">
-          <button
-            type="button"
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs hover:bg-[var(--bg-hover)]"
-            style={{ borderColor: "var(--border)", background: "var(--bg-surface)", color: "var(--fg-dim)" }}
-            onClick={() => openPalette("memory")}
-          >
-            <Icon name="search" size={13} />
-            <span className="flex-1 text-left">Search vault or command…</span>
-            <kbd className="text-[10px] px-1.5 py-0.5 rounded font-sans" style={{ background: "var(--bg-hover)" }}>Ctrl+K</kbd>
-          </button>
-        </div>
-
-        <nav aria-label="Memory and Skills Hub" className="flex-1 overflow-y-auto px-2 space-y-0.5 text-sm">
-          <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--fg-dim)" }}>
-            Vault Hub
+        {/* Tier 2: Contextual Sub-Nav */}
+        <div className="flex-1 min-w-0 flex flex-col" style={{ background: "var(--bg-side)" }}>
+          <div className="px-3.5 pt-3.5 pb-2 flex items-center justify-between gap-2">
+            <span className="font-semibold text-sm tracking-tight truncate">
+              {activeRail === "pulse"
+                ? "Pulse"
+                : activeRail === "memory"
+                  ? "Memory"
+                  : activeRail === "toolbox"
+                    ? "Toolbox"
+                    : "AI Context"}
+            </span>
           </div>
-          {hubItems.map((item) => {
-            const active = item.id === "skills" ? effectiveMemoryTab === "skills" || effectiveMemoryTab === "hub" : effectiveMemoryTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-[var(--bg-hover)]"
-                style={{
-                  background: active ? "var(--accent-soft)" : undefined,
-                  color: active ? "var(--accent)" : undefined,
-                  fontWeight: active ? 600 : 400,
-                }}
-                onClick={() => void openMemory(item.id)}
-              >
-                <span style={{ color: active ? "var(--accent)" : "var(--fg-dim)" }}>
-                  <Icon name={item.icon} size={14} />
-                </span>
-                <span className="flex-1 truncate">{item.label}</span>
-                {item.badge ? (
-                  <span
-                    className="min-w-4 text-[10px] leading-4 text-center px-1.5 rounded-full"
-                    style={item.warn ? { background: "var(--warn)", color: "var(--on-warn)" } : { background: "var(--accent)", color: "var(--on-accent)" }}
-                  >
-                    {item.badge}
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
-        </nav>
 
-        <div className="p-2.5 border-t" style={{ borderColor: "var(--border)" }}>
-          <label className="flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs cursor-pointer hover:bg-[var(--bg-hover)]">
-            <input type="checkbox" checked={notesEnabled} onChange={(e) => setNotesEnabled(e.target.checked)} />
-            <span className="flex-1 truncate">Notes workspace</span>
-            <span className="text-[10px]" style={{ color: "var(--fg-dim)" }}>Optional</span>
-          </label>
+          <div className="px-2.5 pb-2.5">
+            <button
+              type="button"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs hover:bg-[var(--bg-hover)]"
+              style={{ borderColor: "var(--border)", background: "var(--bg-surface)", color: "var(--fg-dim)" }}
+              onClick={() => openPalette("memory")}
+            >
+              <Icon name="search" size={12} />
+              <span className="flex-1 text-left truncate">Search vault…</span>
+              <kbd className="text-[11px] px-1 rounded" style={{ background: "var(--bg-hover)" }}>Ctrl+K</kbd>
+            </button>
+          </div>
+
+          <nav aria-label="Section sub-navigation" className="flex-1 overflow-y-auto px-2 pb-3 space-y-3">
+            {activeRail === "pulse" && (
+              <div className="space-y-0.5">
+                {subNavBtn("inbox", "Inbox Triage", effectiveMemoryTab === "inbox", () => void openMemory("inbox"), memoryDigest?.inbox)}
+                {subNavBtn("pulse", "Vault Pulse", effectiveMemoryTab === "pulse", () => void openMemory("pulse"))}
+                {subNavBtn(
+                  "activity",
+                  "Activity & Changes",
+                  effectiveMemoryTab === "activity" || effectiveMemoryTab === "changes",
+                  () => void openMemory(changesCount > 0 ? "changes" : "activity"),
+                  changesCount,
+                )}
+                {subNavBtn("growth", "Growth & Nudges", effectiveMemoryTab === "growth", () => void openMemory("growth"), growthAttention, true)}
+              </div>
+            )}
+
+            {activeRail === "memory" && (
+              <div className="space-y-0.5">
+                {subNavBtn("all", "All Memories", effectiveMemoryTab === "all", () => void openMemory("all"))}
+                {subNavBtn("decisions", "Decisions", effectiveMemoryTab === "decisions", () => void openMemory("decisions"))}
+                {subNavBtn("projects", "Projects", effectiveMemoryTab === "projects", () => void openMemory("projects"))}
+                {subNavBtn("health", "Health", effectiveMemoryTab === "health", () => void openMemory("health"))}
+              </div>
+            )}
+
+            {activeRail === "toolbox" && (
+              <>
+                <div className="space-y-0.5">
+                  {subNavBtn("tb-all", "All Capabilities", toolboxStack === "all", () => { setToolboxStack("all"); void openMemory("skills"); }, toolboxSummary.total || undefined)}
+                  {subNavBtn("tb-active", "Active Upfront", toolboxStack === "active", () => { setToolboxStack("active"); void openMemory("skills"); }, toolboxSummary.active || undefined)}
+                  {subNavBtn("tb-synth", "Synthesized", toolboxStack === "synthesized", () => { setToolboxStack("synthesized"); void openMemory("skills"); }, toolboxSummary.synthesized || undefined)}
+                  {subNavBtn("tb-recipes", "Workflow Recipes", toolboxStack === "recipes", () => { setToolboxStack("recipes"); void openMemory("skills"); }, toolboxSummary.recipes || undefined)}
+                </div>
+                {toolboxSummary.stacks.length > 0 && (
+                  <div className="pt-2 border-t" style={{ borderColor: "var(--border)" }}>
+                    <div className="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--fg-dim)" }}>
+                      Stacks
+                    </div>
+                    <div className="space-y-0.5">
+                      {toolboxSummary.stacks.map((st) =>
+                        subNavBtn(
+                          `st-${st.stack}`,
+                          st.stack,
+                          toolboxStack === st.stack,
+                          () => {
+                            setToolboxStack(st.stack);
+                            void openMemory("skills");
+                          },
+                          st.total,
+                        ),
+                      )}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {activeRail === "router" && (
+              <div className="space-y-0.5">
+                {subNavBtn("sim", "Task Router", routerSubtab === "simulator", () => { setRouterSubtab("simulator"); void openMemory("router"); })}
+                {subNavBtn("brief", "Session Briefing", routerSubtab === "briefing", () => { setRouterSubtab("briefing"); void openMemory("router"); })}
+              </div>
+            )}
+          </nav>
+
+          <div className="p-2 border-t" style={{ borderColor: "var(--border)" }}>
+            <label className="flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs cursor-pointer hover:bg-[var(--bg-hover)]">
+              <input type="checkbox" checked={notesEnabled} onChange={(e) => setNotesEnabled(e.target.checked)} />
+              <span className="flex-1 truncate">Notes workspace</span>
+            </label>
+          </div>
         </div>
       </aside>
     );

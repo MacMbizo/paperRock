@@ -189,6 +189,9 @@ export default function App() {
     }
   };
 
+  const memoryPanelActive = !notesEnabled || memoryOpen;
+  const effectiveSidebarWidth = !notesEnabled ? Math.max(sidebarWidth, 252) : sidebarWidth;
+
   return (
     <div className="flex h-full">
       {sidebarOpen && narrow && (
@@ -196,13 +199,13 @@ export default function App() {
           {/* Narrow window: the sidebar floats over the content; click outside or press Esc to close. */}
           <div className="fixed inset-0 z-30 bg-black/30" aria-hidden="true" onClick={toggleSidebar} />
           <div className="fixed inset-y-0 left-0 z-40 flex shadow-xl" onKeyDown={(e) => e.key === "Escape" && toggleSidebar()}>
-            <Sidebar width={Math.min(sidebarWidth, 300)} />
+            <Sidebar width={Math.min(effectiveSidebarWidth, 300)} />
           </div>
         </>
       )}
       {sidebarOpen && !narrow && (
         <>
-          <Sidebar width={sidebarWidth} />
+          <Sidebar width={effectiveSidebarWidth} />
           <div
             role="separator"
             aria-orientation="vertical"
@@ -227,8 +230,8 @@ export default function App() {
       <div className="flex-1 flex flex-col min-w-0">
         {notesEnabled && <TabBar />}
         <div className="flex-1 flex min-h-0">
-          <main className="flex-1 overflow-y-auto min-w-0">
-            {!notesEnabled || memoryOpen ? (
+          <main className={memoryPanelActive ? "flex-1 min-w-0 overflow-hidden flex flex-col" : "flex-1 overflow-y-auto min-w-0"}>
+            {memoryPanelActive ? (
               <MemoryPanel onClose={() => setMemoryOpen(false)} />
             ) : !workspace ? (
               <div className="h-full flex flex-col items-center justify-center gap-3">
