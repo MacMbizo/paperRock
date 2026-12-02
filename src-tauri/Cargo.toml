@@ -1,6 +1,6 @@
 [package]
 name = "paperrock"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local-first AI memory vault and reusable skills hub over MCP"
 authors = ["MacMbizo"]
 license-file = "../LICENSE"

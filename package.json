@@ -1,7 +1,7 @@
 {
   "name": "paperrock",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local-first AI memory vault and reusable skills hub over MCP",
   "license": "UNLICENSED",
   "repository": {

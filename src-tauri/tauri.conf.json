@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "paperRock",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "com.paperrock.app",
   "build": {
     "frontendDist": "../dist",
@@ -29,6 +29,9 @@
     "active": true,
     "targets": ["nsis"],
     "externalBin": ["binaries/paperrock-mcp"],
+    "resources": {
+      "../LICENSE": "LICENSE"
+    },
     "shortDescription": "Local-first AI memory vault & skills hub",
     "longDescription": "paperRock: a local-first, Git-backed central AI memory vault, reusable skills bank, multi-IDE MCP server, and optional markdown notes workspace.",
     "icon": [
