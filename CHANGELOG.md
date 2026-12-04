@@ -7,6 +7,7 @@ Versioning follows [SemVer 2.0.0](https://semver.org/) and `app-packaging-standa
 
 ### Changed
 - New **Obsidian Deep Teal** app icon and favicon. The **Obsidian Violet** set is kept in `design/icons/`; switch with `npm run icon -- violet` (or `teal`) and rebuild.
+- Dedicated small-size icon (48px and below) for the taskbar and title bar: same mark, no dark tile, brighter facets.
 
 ## [0.2.0] - 2026-12-02
 
