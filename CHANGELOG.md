@@ -3,6 +3,11 @@
 All notable changes to **paperRock** are documented in this file.
 Versioning follows [SemVer 2.0.0](https://semver.org/) and `app-packaging-standard` v2.0.0.
 
+## [Unreleased]
+
+### Changed
+- New **Obsidian Deep Teal** app icon and favicon. The **Obsidian Violet** set is kept in `design/icons/`; switch with `npm run icon -- violet` (or `teal`) and rebuild.
+
 ## [0.2.0] - 2026-12-02
 
 Release tier: **T1 (Personal / dev)**. Version bumped from `0.1.0` to `0.2.0` (MINOR) for new screens, a new theme preset, and the `hub_plan` Tauri command.

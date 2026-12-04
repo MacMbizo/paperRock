@@ -16,6 +16,7 @@
     "test": "vitest run",
     "preview": "vite preview",
     "tauri": "tauri",
+    "icon": "node scripts/set-icon.mjs",
     "prepare:mcp": "node scripts/prepare-mcp.mjs",
     "package": "node scripts/prepare-mcp.mjs && tauri build --bundles nsis"
   },
