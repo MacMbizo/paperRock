@@ -1,6 +1,6 @@
 // Switch the app icon and favicon: `npm run icon -- teal` or `npm run icon -- violet`.
-// Each set lives in design/icons/<name>/: app-512.png is the full icon (64px and up), and taskbar.svg is a
-// bolder mark without the dark tile for the taskbar and title bar (48px and below).
+// Each set lives in design/icons/<name>/app-512.png. Every size, the taskbar ones included, is scaled down from
+// that one artwork so the taskbar, title bar and desktop shortcut all show the same colours.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,17 +50,14 @@ try {
   const small = join(out, "small");
   const extra = [20, 30, 36, 40]; // exact taskbar/title-bar sizes at 125% and 150% scaling
   generate("app-512.png", out);
-  generate("taskbar.svg", small);
-  generate("taskbar.svg", small, "-p", extra.join(","));
+  generate("app-512.png", small, "-p", extra.join(","));
 
   // 32px stays first: Tauri uses the first frame as the window icon.
   const frames = [
-    ...readIco(join(small, "icon.ico")).filter((f) => f.size <= 48),
+    ...readIco(join(out, "icon.ico")),
     ...extra.map((size) => ({ size, data: readFileSync(join(small, `${size}x${size}.png`)) })),
-    ...readIco(join(out, "icon.ico")).filter((f) => f.size > 48),
   ].sort((x, y) => (y.size === 32) - (x.size === 32) || x.size - y.size);
   writeIco(join(out, "icon.ico"), frames);
-  copyFileSync(join(small, "32x32.png"), join(out, "32x32.png"));
 
   // Only refresh the files the project already uses; the CLI also writes Android and iOS sets.
   const dest = join(root, "src-tauri/icons");
